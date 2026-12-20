@@ -11,6 +11,10 @@ on:
         description: "Also build the installer and the zip"
         type: boolean
         default: false
+      tests:
+        description: "Run cargo test (turn off for a faster package-only rebuild)"
+        type: boolean
+        default: true
   # release.yml builds the release packages with this
   workflow_call:
     inputs:
@@ -40,12 +44,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       # libmpv is loaded at runtime, so building and testing don't need it
       - name: Build
         run: cargo build --release --locked
 
       - name: Test
+        if: inputs.tests != false
         run: cargo test --release --locked
 
       - name: Get libmpv
