@@ -1,5 +1,6 @@
 pub mod aspect;
 pub mod controller;
+pub mod dualsub;
 pub mod mpv;
 pub mod view;
 pub mod preview;

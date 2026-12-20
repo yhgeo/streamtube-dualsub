@@ -1,4 +1,5 @@
 //! Player controller: owns the mpv instance, stream selection, SponsorBlock, queue and progress.
+use super::dualsub;
 use super::mpv::{Mpv, MpvEvent, PropValue};
 use crate::i18n::{t as translate, tf};
 use crate::api::services::{self, Segment};
@@ -110,6 +111,10 @@ pub struct Player {
     /// when the ambient colour last changed (see `MpvEvent::Frame`)
     ambient_at: std::time::Instant,
     pub caption: Option<usize>,
+    /// bilingual subtitle pipeline state (player/dualsub.rs)
+    pub dual: dualsub::DualState,
+    /// epoch of the translation worker currently running (0 = none)
+    dual_worker_epoch: u64,
     pub queue: Vec<VideoItem>,
     pub queue_pos: Option<usize>,
     pub(crate) autoplay_next: Option<VideoItem>,
@@ -330,6 +335,8 @@ impl Player {
             muted_by_sb: false,
             ambient_at: std::time::Instant::now(),
             caption: None,
+            dual: dualsub::DualState::default(),
+            dual_worker_epoch: 0,
             queue: Vec::new(),
             queue_pos: None,
             autoplay_next: None,
@@ -713,7 +720,7 @@ impl Player {
                 }
                 self.loading = false;
                 self.eof = false;
-                self.apply_caption();
+                self.apply_caption(cx);
                 cx.emit(PlayerEvent::Loaded);
                 cx.notify();
             }
@@ -758,6 +765,13 @@ impl Player {
                 match (name, val) {
                     ("time-pos", PropValue::Double(t)) => {
                         self.time = t;
+                        // bilingual subtitle overlay follows the same clock
+                        if self.dual.loaded {
+                            let show_orig = store::settings_snapshot().dual_show_original;
+                            if self.dual.tick(t, show_orig) {
+                                cx.notify();
+                            }
+                        }
                         if t > 0. && self.error.is_none() && !self.loading && !self.buffering && !self.paused && !self.playback_ready {
                             self.set_playback_ready(true, cx);
                         }
@@ -1276,6 +1290,8 @@ impl Player {
         self.skipped.clear();
         self.sb_prompt = None;
         self.streams = None;
+        self.dual.reset();
+        self.dual_worker_epoch = 0;
         self.storyboard = None;
         self.chapters.clear();
         self.heatmap.clear();
@@ -1704,24 +1720,44 @@ impl Player {
                 self.set_audio_only(s.audio_only, cx);
             }
             let want_caps = s.captions_enabled;
-            if want_caps {
-                let desired = self.streams.as_ref().and_then(|i| pick_caption(i, &s.captions_lang));
-                if desired != self.caption {
-                    self.caption = desired;
-                    self.apply_caption();
-                }
-            } else if self.caption.is_some() {
-                self.caption = None;
-                self.apply_caption();
+            let desired = if want_caps {
+                self.streams.as_ref().and_then(|i| pick_caption(i, &s.captions_lang))
+            } else {
+                None
+            };
+            let caption_changed = desired != self.caption;
+            if caption_changed {
+                self.caption = desired;
+            }
+            // While the bilingual overlay is on, any settings change may need a
+            // reload (engine, target, track) or a restyle; when it was just
+            // turned off, `apply_caption` puts libmpv's own subtitles back.
+            if caption_changed || s.dual_enabled || self.dual.track_idx.is_some() {
+                self.apply_caption(cx);
             }
         }
         cx.notify();
     }
 
-    fn apply_caption(&mut self) {
+    fn apply_caption(&mut self, cx: &mut Context<Self>) {
         self.apply_caption_style();
-        let (Some(mpv), Some(info)) = (&self.mpv, &self.streams) else { return };
+        let s = store::settings_snapshot();
+        let mpv = self.mpv.clone();
+        let info = self.streams.clone();
+        let (Some(mpv), Some(info)) = (mpv, info) else { return };
+        // Live streams have no VOD caption track to rebuild sentences from:
+        // keep libmpv's own captions for them.
+        let dual = s.dual_enabled && self.caption.is_some() && !self.audio_only && !info.is_live;
         let _ = mpv.command(&["sub-remove"]);
+        if dual {
+            // The GPUI overlay draws both lines itself; keep libmpv's own
+            // subtitles out of the picture so nothing is painted twice.
+            mpv.set("sub-visibility", "no");
+            self.start_dual(cx);
+            return;
+        }
+        mpv.set("sub-visibility", "yes");
+        self.stop_dual();
         if let Some(c) = self.caption.and_then(|i| info.captions.get(i)) {
             let url = if !info.is_live {
                 // mpv 0.42+ built with subrandr renders YouTube's styled srv3 captions; others get plain text.
@@ -1737,9 +1773,184 @@ impl Player {
         }
     }
 
+    /// Turns the bilingual overlay on/off from the player menu.
+    pub fn set_dual_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
+        store::update_settings(|s| {
+            s.dual_enabled = on;
+            if on {
+                s.captions_enabled = true;
+            }
+        });
+        self.apply_settings(cx);
+        cx.notify();
+    }
+
+    fn stop_dual(&mut self) {
+        self.dual_worker_epoch = 0;
+        if self.dual.loading || self.dual.loaded || self.dual.track_idx.is_some() {
+            self.dual.reset();
+        }
+    }
+
+    /// Starts (or restarts) the bilingual subtitle pipeline for the selected
+    /// caption track. A no-op while the same track and settings are loaded.
+    fn start_dual(&mut self, cx: &mut Context<Self>) {
+        let s = store::settings_snapshot();
+        let Some(idx) = self.caption else {
+            self.stop_dual();
+            return;
+        };
+        let (Some(info), Some(video)) = (self.streams.clone(), self.video.clone()) else { return };
+        let Some(track) = info.captions.get(idx).cloned() else {
+            self.stop_dual();
+            return;
+        };
+        let json3 = track.json3_url.clone().unwrap_or_else(|| track.url.replace("fmt=vtt", "fmt=json3"));
+        if json3.is_empty() {
+            self.stop_dual();
+            return;
+        }
+        let sig = format!(
+            "{}|{}|{}|{}|{}|{}",
+            video.id, idx, json3, track.lang, s.dual_engine, s.dual_target_lang
+        );
+        if self.dual.track_key == sig && (self.dual.loading || self.dual.loaded) {
+            // Only look-and-feel changed (style, visibility, panel): repaint.
+            self.dual.rebuild_for_style(&s);
+            self.dual.refresh_active(&s);
+            cx.notify();
+            return;
+        }
+        self.dual_worker_epoch = 0;
+        let epoch = self.dual.begin_load(&video.id, idx, &sig);
+        self.dual.source_url = json3.clone();
+        self.dual.engine = s.dual_engine.clone();
+        self.dual.target_lang = s.dual_target_lang.clone();
+        let manual = !track.auto;
+        let track_lang = track.lang.clone();
+        let target = s.dual_target_lang.clone();
+        let engine = s.dual_engine.clone();
+        let want_tlang = engine != "gtx" && engine != "byo" && !dualsub::is_same_lang(&track_lang, &target);
+        // The overlay is laid out for a ~1100px player; the sentence cap is
+        // derived from that and the original line's font size.
+        let cap_width = 1100.0f32;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let fetched = blocking(move || {
+                let cues = dualsub::fetch_json3(&json3)?;
+                let tlang = if want_tlang { Some(dualsub::fetch_tlang(&json3, &target)) } else { None };
+                Ok::<_, dualsub::TranslateError>((cues, tlang))
+            })
+            .await;
+            let _ = this.update(cx, |p, cx| {
+                if p.dual.epoch != epoch {
+                    return;
+                }
+                let settings = store::settings_snapshot();
+                match fetched {
+                    Ok((cues, tlang)) => {
+                        p.dual.adopt(epoch, &track_lang, manual, cues, tlang, &settings, cap_width);
+                        let t = p.time;
+                        p.dual.tick(t, settings.dual_show_original);
+                        p.dual.refresh_active(&settings);
+                        p.ensure_dual_worker(cx);
+                    }
+                    Err(e) => {
+                        p.dual.loading = false;
+                        p.dual.error = Some(e.message);
+                        p.dual.revision = p.dual.revision.wrapping_add(1);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Translation worker: runs gtx / LLM jobs off the UI thread while the
+    /// current track's epoch is alive. The watched sentence goes first, then a
+    /// small prefetch window ahead. gtx paces at 1.2s per request.
+    fn ensure_dual_worker(&mut self, cx: &mut Context<Self>) {
+        if !self.dual.machine || !self.dual.loaded {
+            return;
+        }
+        let epoch = self.dual.epoch;
+        if self.dual_worker_epoch == epoch {
+            return;
+        }
+        self.dual_worker_epoch = epoch;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let job = this.update(cx, |p, cx| {
+                    if p.dual.epoch != epoch {
+                        return None;
+                    }
+                    if p.dual.take_tlang_retry() {
+                        p.retry_tlang(epoch, cx);
+                    }
+                    let s = store::settings_snapshot();
+                    p.dual.next_job(&s)
+                });
+                let Ok(job) = job else { break };
+                match job {
+                    Some(job) => {
+                        let j2 = job.clone();
+                        let res = blocking(move || dualsub::run_job(&j2)).await;
+                        let _ = this.update(cx, |p, cx| {
+                            let s = store::settings_snapshot();
+                            let changed = p.dual.finish_job(&job, res, &s);
+                            if p.dual.take_tlang_retry() {
+                                p.retry_tlang(epoch, cx);
+                            }
+                            if changed {
+                                cx.notify();
+                            }
+                        });
+                        let pace = match job.kind {
+                            dualsub::JobKind::Gtx => dualsub::GTX_MIN_INTERVAL_MS,
+                            dualsub::JobKind::Llm => dualsub::BYO_MIN_INTERVAL_MS,
+                        };
+                        cx.background_executor().timer(Duration::from_millis(pace)).await;
+                    }
+                    None => {
+                        // idle: wait for the playhead to move (or the epoch to end)
+                        cx.background_executor().timer(Duration::from_millis(120)).await;
+                        let keep = this
+                            .update(cx, |p, _| p.dual.epoch == epoch && p.dual.machine && p.dual.loaded)
+                            .unwrap_or(false);
+                        if !keep {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Second chance for YouTube's own translated track (auto mode after the
+    /// keyless endpoint kept failing to connect).
+    fn retry_tlang(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        let url = self.dual.source_url.clone();
+        let target = self.dual.target_lang.clone();
+        if url.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let res = blocking(move || dualsub::fetch_tlang(&url, &target)).await;
+            let _ = this.update(cx, |p, cx| {
+                let s = store::settings_snapshot();
+                if p.dual.apply_tlang(epoch, res, &s) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn set_caption(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
         self.caption = idx;
-        self.apply_caption();
+        self.apply_caption(cx);
         if let Some(i) = idx {
             if let Some(c) = self.streams.as_ref().and_then(|s| s.captions.get(i)) {
                 let lang = strip_orig_suffix(&c.lang).split('-').next().unwrap_or("en").to_string();
@@ -1759,7 +1970,7 @@ impl Player {
     pub fn toggle_captions(&mut self, cx: &mut Context<Self>) {
         if self.caption.is_some() {
             self.caption = None;
-            self.apply_caption();
+            self.apply_caption(cx);
             store::update_settings(|s| s.captions_enabled = false);
         } else {
             let lang = store::settings_snapshot().captions_lang.clone();
@@ -1768,7 +1979,7 @@ impl Player {
                 .as_ref()
                 .and_then(|i| pick_caption(i, &lang).or_else(|| (!i.captions.is_empty()).then_some(0)));
             self.caption = next;
-            self.apply_caption();
+            self.apply_caption(cx);
             if next.is_some() {
                 store::update_settings(|s| s.captions_enabled = true);
             }

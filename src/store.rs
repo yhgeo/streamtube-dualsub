@@ -154,6 +154,47 @@ pub struct Settings {
     /// "outline-shadow", "outline", "shadow" or "none"
     pub caption_edge: String,
     pub caption_align: String,
+    // Bilingual subtitles (ported from the Dual Subtitles extension, see player/dualsub.rs)
+    /// master switch: draw the original + translation overlay and the list panel
+    pub dual_enabled: bool,
+    /// "auto" | "tlang" | "gtx" | "byo"
+    pub dual_engine: String,
+    /// target language code, e.g. "zh-CN"
+    pub dual_target_lang: String,
+    /// paint whole sentences instead of one line per cue
+    pub dual_sentence_mode: bool,
+    /// subtitle list panel beside the player
+    pub dual_panel: bool,
+    pub dual_show_original: bool,
+    pub dual_show_translation: bool,
+    /// "orig-top" | "trans-top"
+    pub dual_order: String,
+    /// "sans", "serif", "mono" or "casual"
+    pub dual_orig_font: String,
+    pub dual_orig_size: u32,
+    pub dual_orig_color: u32,
+    pub dual_orig_bg: u32,
+    pub dual_orig_bg_opacity: u32,
+    /// 400 | 500 | 600 | 700
+    pub dual_orig_weight: u32,
+    pub dual_trans_font: String,
+    pub dual_trans_size: u32,
+    pub dual_trans_color: u32,
+    pub dual_trans_bg: u32,
+    pub dual_trans_bg_opacity: u32,
+    pub dual_trans_weight: u32,
+    /// widest the subtitle box may get, percent of the player width
+    pub dual_box_width: u32,
+    pub dual_box_radius: u32,
+    pub dual_box_pad_x: u32,
+    pub dual_box_pad_y: u32,
+    pub dual_row_gap: u32,
+    /// distance from the bottom of the player, percent of its height
+    pub dual_pos_y: u32,
+    /// OpenAI-compatible endpoint for the "byo" engine
+    pub dual_byo_base_url: String,
+    pub dual_byo_model: String,
+    pub dual_byo_key: String,
     pub controls_hide_ms: u64,
     pub show_storyboard: bool,
     // SponsorBlock account (private ID, used for voting)
@@ -323,6 +364,35 @@ impl Default for Settings {
             caption_bg_opacity: 75,
             caption_edge: "outline-shadow".into(),
             caption_align: "center".into(),
+            dual_enabled: false,
+            dual_engine: "auto".into(),
+            dual_target_lang: "zh-CN".into(),
+            dual_sentence_mode: true,
+            dual_panel: false,
+            dual_show_original: true,
+            dual_show_translation: true,
+            dual_order: "orig-top".into(),
+            dual_orig_font: "sans".into(),
+            dual_orig_size: 22,
+            dual_orig_color: 0xFFFFFF,
+            dual_orig_bg: 0x000000,
+            dual_orig_bg_opacity: 55,
+            dual_orig_weight: 600,
+            dual_trans_font: "sans".into(),
+            dual_trans_size: 26,
+            dual_trans_color: 0xFFE98A,
+            dual_trans_bg: 0x000000,
+            dual_trans_bg_opacity: 55,
+            dual_trans_weight: 700,
+            dual_box_width: 92,
+            dual_box_radius: 8,
+            dual_box_pad_x: 10,
+            dual_box_pad_y: 4,
+            dual_row_gap: 4,
+            dual_pos_y: 8,
+            dual_byo_base_url: "https://api.deepseek.com/v1".into(),
+            dual_byo_model: "deepseek-chat".into(),
+            dual_byo_key: String::new(),
             controls_hide_ms: 2500,
             show_storyboard: true,
             sb_user_id: String::new(),

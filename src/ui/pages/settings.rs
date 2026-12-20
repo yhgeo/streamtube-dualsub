@@ -9,6 +9,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 enum Section {
     General,
     Player,
+    Subtitles,
     Premium,
     Tweaks,
     SponsorBlock,
@@ -24,6 +25,7 @@ enum Section {
 const SECTIONS: &[(Section, &str, &str)] = &[
     (Section::General, "General", "palette"),
     (Section::Player, "Player", "circle-play"),
+    (Section::Subtitles, "Bilingual subtitles", "captions"),
     (Section::Premium, "Premium features", "sparkles"),
     (Section::Tweaks, "Tweaks", "sliders-horizontal"),
     (Section::SponsorBlock, "SponsorBlock & DeArrow", "shield-check"),
@@ -76,6 +78,9 @@ impl SettingsPage {
             ("captions_lang", s.captions_lang.clone(), "en", |s, v| s.captions_lang = v),
             ("sb_min", format!("{}", s.sb_min_duration), "0", |s, v| s.sb_min_duration = v.parse().unwrap_or(0.0)),
             ("sb_user_id", s.sb_user_id.clone(), "Paste your private user ID", |s, v| s.sb_user_id = v),
+            ("dual_byo_base_url", s.dual_byo_base_url.clone(), "https://api.deepseek.com/v1", |s, v| s.dual_byo_base_url = v),
+            ("dual_byo_model", s.dual_byo_model.clone(), "deepseek-chat", |s, v| s.dual_byo_model = v),
+            ("dual_byo_key", s.dual_byo_key.clone(), "API key", |s, v| s.dual_byo_key = v),
         ];
         let mut inputs = Vec::new();
         let mut subs = Vec::new();
@@ -85,13 +90,16 @@ impl SettingsPage {
                 i.set_value(val, window, cx);
                 i
             });
-            subs.push(cx.subscribe_in(&st, window, move |this: &mut Self, st, ev: &InputEvent, _, cx| {
+            subs.push(cx.subscribe_in(&st, window, move |this: &mut Self, st, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                     let v = st.read(cx).value().trim().to_string();
                     let changed = key == "sb_user_id" && v != store::settings_snapshot().sb_user_id;
                     store::update_settings(|s| setter(s, v));
                     if changed {
                         this.load_sb_stats(cx);
+                    }
+                    if key.starts_with("dual_") {
+                        after_change(key, window, cx);
                     }
                     if matches!(ev, InputEvent::PressEnter { .. }) {
                         toast(cx, t("Saved"));
@@ -253,6 +261,110 @@ fn caption_preview(s: &Settings, size: u32) -> AnyElement {
             gpui_kit::linear_color_stop(rgb_to(0x2E4A3A), 1.),
         ))
         .child(text)
+        .into_any_element()
+}
+
+// ───────────────────────── bilingual subtitle settings ─────────────────────────
+
+const DUAL_ORIG_SIZES: &[(u32, &str)] = &[(14, "14"), (16, "16"), (18, "18"), (20, "20"), (22, "22"), (24, "24"), (28, "28"), (32, "32"), (36, "36"), (40, "40")];
+const DUAL_TRANS_SIZES: &[(u32, &str)] = &[(16, "16"), (18, "18"), (20, "20"), (22, "22"), (24, "24"), (26, "26"), (28, "28"), (32, "32"), (36, "36"), (40, "40"), (44, "44")];
+const DUAL_WEIGHTS: &[(u32, &str)] = &[(400, "Normal"), (500, "Medium"), (600, "Semibold"), (700, "Bold")];
+const DUAL_BOX_WIDTHS: &[(u32, &str)] = &[(60, "60%"), (70, "70%"), (80, "80%"), (88, "88%"), (92, "92%"), (96, "96%"), (100, "100%")];
+const DUAL_RADII: &[(u32, &str)] = &[(0, "0"), (4, "4"), (8, "8"), (12, "12"), (16, "16")];
+const DUAL_PAD_X: &[(u32, &str)] = &[(0, "0"), (4, "4"), (8, "8"), (10, "10"), (14, "14"), (18, "18")];
+const DUAL_PAD_Y: &[(u32, &str)] = &[(0, "0"), (2, "2"), (4, "4"), (6, "6"), (10, "10")];
+const DUAL_GAPS: &[(u32, &str)] = &[(0, "0"), (2, "2"), (4, "4"), (6, "6"), (8, "8"), (12, "12")];
+const DUAL_POS: &[(u32, &str)] = &[(4, "4%"), (6, "6%"), (8, "8%"), (10, "10%"), (14, "14%"), (18, "18%"), (25, "25%")];
+const DUAL_ORDERS: &[(&str, &str)] = &[("orig-top", "Original on top"), ("trans-top", "Translation on top")];
+
+/// Turning bilingual subtitles on also switches captions on, so the chosen
+/// track (and its translation) has something to show.
+fn set_dual_enabled(s: &mut Settings, on: bool) {
+    s.dual_enabled = on;
+    if on {
+        s.captions_enabled = true;
+    }
+}
+
+/// How the bilingual overlay will look with the current settings.
+fn dual_preview(s: &Settings, cx: &App) -> AnyElement {
+    let _ = cx;
+    let tint = |color: u32, pct: u32| {
+        let mut c: Hsla = rgb_to(color);
+        c.a = pct.min(100) as f32 / 100.0;
+        c
+    };
+    let weight = |w: u32| match w {
+        0..=450 => FontWeight::NORMAL,
+        451..=550 => FontWeight::MEDIUM,
+        551..=650 => FontWeight::SEMIBOLD,
+        _ => FontWeight::BOLD,
+    };
+    let line = |text: &str, font: &str, size: u32, color: u32, bg: u32, bg_op: u32, w: u32| {
+        div()
+            .px_2()
+            .py_0p5()
+            .rounded(px((s.dual_box_radius as f32 * 0.5).max(0.0)))
+            .bg(tint(bg, bg_op))
+            .font_family(crate::player::controller::caption_font(font))
+            .text_size(px((size as f32 * 0.5).max(10.0)))
+            .text_color(tint(color, 100))
+            .font_weight(weight(w))
+            .child(text.to_string())
+    };
+    let orig = s.dual_show_original.then(|| {
+        line(
+            "Captions look like this",
+            &s.dual_orig_font,
+            s.dual_orig_size,
+            s.dual_orig_color,
+            s.dual_orig_bg,
+            s.dual_orig_bg_opacity,
+            s.dual_orig_weight,
+        )
+    });
+    let trans = s.dual_show_translation.then(|| {
+        line(
+            "字幕看起来像这样",
+            &s.dual_trans_font,
+            s.dual_trans_size,
+            s.dual_trans_color,
+            s.dual_trans_bg,
+            s.dual_trans_bg_opacity,
+            s.dual_trans_weight,
+        )
+    });
+    let mut stack = div().flex().flex_col().items_center().gap(px(s.dual_row_gap as f32 * 0.5));
+    if s.dual_order == "trans-top" {
+        if let Some(t) = trans {
+            stack = stack.child(t);
+        }
+        if let Some(o) = orig {
+            stack = stack.child(o);
+        }
+    } else {
+        if let Some(o) = orig {
+            stack = stack.child(o);
+        }
+        if let Some(t) = trans {
+            stack = stack.child(t);
+        }
+    }
+    div()
+        .w(px(360.))
+        .h(px(110.))
+        .flex()
+        .items_end()
+        .justify_center()
+        .px_3()
+        .pb_3()
+        .rounded_lg()
+        .bg(gpui_kit::linear_gradient(
+            135.,
+            gpui_kit::linear_color_stop(rgb_to(0x5A7FA8), 0.),
+            gpui_kit::linear_color_stop(rgb_to(0x2E4A3A), 1.),
+        ))
+        .child(stack)
         .into_any_element()
 }
 
@@ -985,6 +1097,124 @@ impl SettingsPage {
 
     }
 
+    /// Bilingual subtitles, ported from the Dual Subtitles extension: engine,
+    /// target language, and the per-line look (original / translation).
+    fn subtitles(&self, cx: &mut Context<Self>) -> Div {
+        let s = store::settings_snapshot();
+        let engines: Vec<(String, &str)> = crate::player::dualsub::DUAL_ENGINES.iter().map(|&(v, l)| (v.to_string(), l)).collect();
+        let targets: Vec<(String, &str)> = crate::player::dualsub::DUAL_TARGETS.iter().map(|&(v, l)| (v.to_string(), l)).collect();
+        let engine_card = card(cx)
+            .child(row(
+                "Enable bilingual subtitles",
+                "Show the original line and its translation together over the video, sentence by sentence",
+                switch("dual-on", s.dual_enabled, set_dual_enabled, cx),
+                cx,
+            ))
+            .child(row(
+                "Translation engine",
+                "Auto tries YouTube's translated track first and falls back to Google Translate. Own API key uses an OpenAI-compatible endpoint",
+                self.choice("dual-eng", &engines, s.dual_engine.clone(), |s, v| s.dual_engine = v, cx),
+                cx,
+            ))
+            .child(row("Translate into", "", self.choice("dual-lang", &targets, s.dual_target_lang.clone(), |s, v| s.dual_target_lang = v, cx), cx))
+            .child(row(
+                "Whole sentences",
+                "Rebuild whole sentences from YouTube's rolling captions so a sentence stays on screen as one line",
+                switch("dual-sent", s.dual_sentence_mode, |s, v| s.dual_sentence_mode = v, cx),
+                cx,
+            ))
+            .child(row(
+                "Subtitle list panel",
+                "List every sentence beside the player. Click a row to seek there",
+                switch("dual-panel", s.dual_panel, |s, v| s.dual_panel = v, cx),
+                cx,
+            ))
+            .child(row("Preview", "", dual_preview(&s, cx), cx));
+        div().flex().flex_col().gap_4().child(engine_card).child(self.subtitles_style(cx))
+    }
+
+    fn subtitles_style(&self, cx: &mut Context<Self>) -> Div {
+        let s = store::settings_snapshot();
+        let p = pal(cx);
+        let fonts: Vec<(String, &str)> = CAPTION_FONTS.iter().map(|&(v, l)| (v.to_string(), l)).collect();
+        let orders: Vec<(String, &str)> = DUAL_ORDERS.iter().map(|&(v, l)| (v.to_string(), l)).collect();
+        let heading = |text: &str| {
+            div().pt_2().pb_1().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(t(text).to_string())
+        };
+        div().flex().flex_col().gap_4().child(
+            card(cx)
+                .child(heading("Original line"))
+                .child(row("Show original line", "", switch("dual-show-o", s.dual_show_original, |s, v| s.dual_show_original = v, cx), cx))
+                .child(row("Font family", "", self.choice("dual-of", &fonts, s.dual_orig_font.clone(), |s, v| s.dual_orig_font = v, cx), cx))
+                .child(row("Font size", "", self.choice("dual-os", DUAL_ORIG_SIZES, s.dual_orig_size, |s, v| s.dual_orig_size = v, cx), cx))
+                .child(row("Font color", "", self.choice("dual-oc", CAPTION_COLORS, s.dual_orig_color, |s, v| s.dual_orig_color = v, cx), cx))
+                .child(row("Font weight", "", self.choice("dual-ow", DUAL_WEIGHTS, s.dual_orig_weight, |s, v| s.dual_orig_weight = v, cx), cx))
+                .child(row("Background color", "", self.choice("dual-obg", CAPTION_COLORS, s.dual_orig_bg, |s, v| s.dual_orig_bg = v, cx), cx))
+                .child(row("Background opacity", "", self.choice("dual-obo", OPACITIES, s.dual_orig_bg_opacity, |s, v| s.dual_orig_bg_opacity = v, cx), cx)),
+        )
+        .child(
+            card(cx)
+                .child(heading("Translation line"))
+                .child(row("Show translation line", "", switch("dual-show-t", s.dual_show_translation, |s, v| s.dual_show_translation = v, cx), cx))
+                .child(row("Font family", "", self.choice("dual-tf", &fonts, s.dual_trans_font.clone(), |s, v| s.dual_trans_font = v, cx), cx))
+                .child(row("Font size", "", self.choice("dual-ts", DUAL_TRANS_SIZES, s.dual_trans_size, |s, v| s.dual_trans_size = v, cx), cx))
+                .child(row("Font color", "", self.choice("dual-tc", CAPTION_COLORS, s.dual_trans_color, |s, v| s.dual_trans_color = v, cx), cx))
+                .child(row("Font weight", "", self.choice("dual-tw", DUAL_WEIGHTS, s.dual_trans_weight, |s, v| s.dual_trans_weight = v, cx), cx))
+                .child(row("Background color", "", self.choice("dual-tbg", CAPTION_COLORS, s.dual_trans_bg, |s, v| s.dual_trans_bg = v, cx), cx))
+                .child(row("Background opacity", "", self.choice("dual-tbo", OPACITIES, s.dual_trans_bg_opacity, |s, v| s.dual_trans_bg_opacity = v, cx), cx)),
+        )
+        .child(
+            card(cx)
+                .child(heading("Layout"))
+                .child(row("Line order", "", self.choice("dual-order", &orders, s.dual_order.clone(), |s, v| s.dual_order = v, cx), cx))
+                .child(row("Box width", "", self.choice("dual-bw", DUAL_BOX_WIDTHS, s.dual_box_width, |s, v| s.dual_box_width = v, cx), cx))
+                .child(row("Row gap", "", self.choice("dual-gap", DUAL_GAPS, s.dual_row_gap, |s, v| s.dual_row_gap = v, cx), cx))
+                .child(row("Corner radius", "", self.choice("dual-rad", DUAL_RADII, s.dual_box_radius, |s, v| s.dual_box_radius = v, cx), cx))
+                .child(row("Horizontal padding", "", self.choice("dual-px", DUAL_PAD_X, s.dual_box_pad_x, |s, v| s.dual_box_pad_x = v, cx), cx))
+                .child(row("Vertical padding", "", self.choice("dual-py", DUAL_PAD_Y, s.dual_box_pad_y, |s, v| s.dual_box_pad_y = v, cx), cx))
+                .child(row("Distance from bottom", "", self.choice("dual-pos", DUAL_POS, s.dual_pos_y, |s, v| s.dual_pos_y = v, cx), cx))
+                .child(row(
+                    "Reset subtitle style",
+                    "Back to the default original and translation look",
+                    pill("dual-reset", Some("refresh-cw"), "Reset", cx).on_click(|_, window, cx| {
+                        let d = store::Settings::default();
+                        store::update_settings(|s| {
+                            s.dual_show_original = d.dual_show_original;
+                            s.dual_show_translation = d.dual_show_translation;
+                            s.dual_order = d.dual_order;
+                            s.dual_orig_font = d.dual_orig_font;
+                            s.dual_orig_size = d.dual_orig_size;
+                            s.dual_orig_color = d.dual_orig_color;
+                            s.dual_orig_bg = d.dual_orig_bg;
+                            s.dual_orig_bg_opacity = d.dual_orig_bg_opacity;
+                            s.dual_orig_weight = d.dual_orig_weight;
+                            s.dual_trans_font = d.dual_trans_font;
+                            s.dual_trans_size = d.dual_trans_size;
+                            s.dual_trans_color = d.dual_trans_color;
+                            s.dual_trans_bg = d.dual_trans_bg;
+                            s.dual_trans_bg_opacity = d.dual_trans_bg_opacity;
+                            s.dual_trans_weight = d.dual_trans_weight;
+                            s.dual_box_width = d.dual_box_width;
+                            s.dual_box_radius = d.dual_box_radius;
+                            s.dual_box_pad_x = d.dual_box_pad_x;
+                            s.dual_box_pad_y = d.dual_box_pad_y;
+                            s.dual_row_gap = d.dual_row_gap;
+                            s.dual_pos_y = d.dual_pos_y;
+                        });
+                        after_change("dual-reset", window, cx);
+                    }),
+                    cx,
+                )),
+        )
+        .child(
+            card(cx)
+                .child(heading("Own API key (OpenAI-compatible)"))
+                .child(row("API base URL", "For the \"Own API key\" engine. Any OpenAI-compatible endpoint works", text_field(&self.input("dual_byo_base_url"), 320., cx), cx))
+                .child(row("Model", "", text_field(&self.input("dual_byo_model"), 320., cx), cx))
+                .child(row("API key", "Stored on this computer and sent only to the endpoint above", text_field(&self.input("dual_byo_key"), 320., cx), cx)),
+        )
+    }
+
     fn sponsorblock(&self, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
         let s = store::settings_snapshot();
@@ -1581,6 +1811,7 @@ impl Render for SettingsPage {
         let render_section = |this: &Self, sec: Section, cx: &mut Context<Self>| match sec {
             Section::General => this.general(cx),
             Section::Player => this.player(cx),
+            Section::Subtitles => this.subtitles(cx),
             Section::Premium => this.premium(cx),
             Section::Tweaks => this.tweaks(cx),
             Section::SponsorBlock => this.sponsorblock(cx),
@@ -1618,6 +1849,7 @@ impl Render for SettingsPage {
         let content = match self.section {
             Section::General => self.general(cx),
             Section::Player => self.player(cx),
+            Section::Subtitles => self.subtitles(cx),
             Section::Premium => self.premium(cx),
             Section::Tweaks => self.tweaks(cx),
             Section::SponsorBlock => self.sponsorblock(cx),

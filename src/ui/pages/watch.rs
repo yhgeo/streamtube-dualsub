@@ -82,6 +82,13 @@ pub struct WatchPage {
     /// repaints the chapters panel when playback moves into another chapter
     chapters_ticker: Option<Task<()>>,
     chapters_shown: Option<usize>,
+    /// repaints the bilingual subtitle list as the active sentence changes
+    subs_ticker: Option<Task<()>>,
+    /// (active unit, dual revision) last painted
+    subs_shown: (Option<usize>, u64),
+    subs_scroll: ScrollHandle,
+    subs_scrolled_to: Option<usize>,
+    subs_scroll_pending: bool,
     _sub: Subscription,
     _music: Subscription,
 }
@@ -219,6 +226,11 @@ impl WatchPage {
             fullscreen_chat: false,
             chapters_ticker: None,
             chapters_shown: None,
+            subs_ticker: None,
+            subs_shown: (None, 0),
+            subs_scroll: ScrollHandle::new(),
+            subs_scrolled_to: None,
+            subs_scroll_pending: false,
             _sub: sub,
             _music: cx.observe_global::<crate::ui::music::MusicMode>(|_, cx| cx.notify()),
         };
@@ -1658,6 +1670,140 @@ impl WatchPage {
         )
     }
 
+    /// Bilingual subtitle list beside the player, the client's counterpart of
+    /// the extension's side panel: time code, original and translation per
+    /// sentence, click a row to seek, follows the sentence being spoken.
+    fn render_subtitle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let settings = store::settings_snapshot();
+        if !settings.dual_panel || !settings.dual_enabled {
+            self.subs_ticker = None;
+            return None;
+        }
+        let (rows, active, loading) = {
+            let r = player(cx).read(cx);
+            (r.dual.panel_rows(&settings), r.dual.active, r.dual.loading)
+        };
+        self.subs_shown = (active, player(cx).read(cx).dual.revision);
+        if self.subs_ticker.is_none() {
+            self.subs_ticker = Some(cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                let alive = this.update(cx, |this, cx| {
+                    let r = player(cx).read(cx);
+                    let now = (r.dual.active, r.dual.revision);
+                    if now != this.subs_shown {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }));
+        }
+        let p = pal(cx);
+        let accent: Hsla = rgb(settings.dual_trans_color).into();
+        let rows_len = rows.len();
+        let mut list = div()
+            .id("subs-list")
+            .flex()
+            .flex_col()
+            .max_h(px(480.))
+            .overflow_y_scroll()
+            .track_scroll(&self.subs_scroll)
+            .py_1();
+        if rows.is_empty() {
+            let msg = if loading {
+                translate("Loading subtitles…")
+            } else {
+                translate("No subtitles in this track")
+            };
+            list = list.child(div().px_3().py_4().text_sm().text_color(p.text2).child(msg.to_string()));
+        }
+        let pl = player(cx);
+        for (i, row) in rows.into_iter().enumerate() {
+            let is_active = row.active;
+            let start = row.start as f64 / 1000.0;
+            let time = crate::player::dualsub::panel_time(row.start);
+            let plc = pl.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("sub-{i}")))
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .cursor_pointer()
+                    .when(is_active, |d| d.bg(p.hover))
+                    .hover(move |s| s.bg(p.hover))
+                    .child(div().w(px(46.)).flex_none().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.link).child(time))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().text_color(p.text).child(row.orig))
+                            .when(!row.trans.is_empty(), |d| d.child(div().text_sm().text_color(accent).child(row.trans))),
+                    )
+                    .on_click(move |_, _, cx| {
+                        plc.update(cx, |p, cx| {
+                            p.seek_to(start);
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        // follow the playhead: scroll the active sentence into view once layout exists
+        let laid_out = self.subs_scroll.bounds().size.height > px(0.);
+        if laid_out {
+            if active.is_some() && self.subs_scrolled_to != active {
+                self.subs_scrolled_to = active;
+                if let Some(i) = active {
+                    self.subs_scroll.scroll_to_item(i);
+                }
+            }
+        } else if !self.subs_scroll_pending {
+            self.subs_scroll_pending = true;
+            cx.on_next_frame(window, |this, _, cx| {
+                this.subs_scroll_pending = false;
+                cx.notify();
+            });
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .rounded_xl()
+                .border_1()
+                .border_color(p.border)
+                .overflow_hidden()
+                .mb_4()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .p_3()
+                        .rounded_t_xl()
+                        .bg(p.surface)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(div().text_base().font_weight(FontWeight::BOLD).text_color(p.text).child(translate("Subtitles")))
+                                .child(div().text_xs().text_color(p.text2).child(format!("{} / {}", active.map(|i| i + 1).unwrap_or(0), rows_len))),
+                        )
+                        .child(icon_button("subs-close", "x", cx).on_click(|_, _, cx| {
+                            store::update_settings(|s| s.dual_panel = false);
+                            cx.refresh_windows();
+                        })),
+                )
+                .child(nested_scroll("subs-wrap", list))
+                .into_any_element(),
+        )
+    }
+
     fn render_queue_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal(cx);
         let pl = player(cx);
@@ -2212,6 +2358,7 @@ impl Render for WatchPage {
             (Load::Error(e), _) => selectable_text("watch-err", tf!("Could not load video details: {0}", e)).py_4().text_color(p.text2).into_any_element(),
             _ => spinner(cx).into_any_element(),
         };
+        let subtitle_panel = self.render_subtitle_panel(window, cx);
         let chapters_panel = self.render_chapters_panel(cx);
         let queue_panel = self.render_queue_panel(window, cx);
         let chat_panel = self.render_chat((two_col && !theater).then_some(player_h), window, cx);
@@ -2221,6 +2368,7 @@ impl Render for WatchPage {
             .flex_col()
             .w(if two_col { side_w } else { avail })
             .flex_none()
+            .children(subtitle_panel)
             .children(chapters_panel)
             .children(chat_panel)
             .children(queue_panel)

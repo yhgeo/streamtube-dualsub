@@ -338,6 +338,10 @@ enum Menu {
     CaptionOptions,
     CaptionPick(CapField),
     CaptionSize,
+    /// Subtitles/CC > Bilingual subtitles
+    DualSubs,
+    DualEngine,
+    DualLang,
 }
 
 /// One caption look setting, picked from Subtitles/CC > Options (saved with the settings).
@@ -986,6 +990,11 @@ impl Render for PlayerView {
             }
         }
 
+        // bilingual subtitle overlay (original + translation, sentence by sentence)
+        if let Some(layer) = self.render_dual_overlay(show, mini, cx) {
+            root = root.child(layer);
+        }
+
         // the watch page's menu drawer dims the page; the video is drawn over the
         // page, so it dims itself to match
         if !mini && !self.pip && ui.drawer_open {
@@ -1201,6 +1210,126 @@ impl Render for PlayerView {
 
 /// Items of the menu shown on right-clicking the video.
 impl PlayerView {
+    /// Bilingual subtitle overlay, ported from the browser extension's DOM
+    /// overlay: original line and translation line, each with its own font,
+    /// size, colours, weight and background; order, gap, width, radius,
+    /// padding and vertical position come from the same settings page.
+    /// The painted text comes from `Player::dual` (advanced on mpv's clock),
+    /// so this only lays it out. Sizes are authored for a ~960px player and
+    /// scale with the player width.
+    fn render_dual_overlay(&self, show_controls: bool, mini: bool, cx: &App) -> Option<AnyElement> {
+        let settings = store::settings_snapshot();
+        if !settings.dual_enabled || (!settings.dual_show_original && !settings.dual_show_translation) {
+            return None;
+        }
+        let pl = self.player.read(cx);
+        if pl.audio_only || pl.caption.is_none() || !pl.dual.is_ready() {
+            return None;
+        }
+        let orig = pl.dual.shown_orig.clone();
+        let trans = pl.dual.shown_trans.clone();
+        let show_orig = settings.dual_show_original && !orig.is_empty();
+        let show_trans = settings.dual_show_translation && !trans.is_empty();
+        if !show_orig && !show_trans {
+            return None;
+        }
+        let bounds = self.root_bounds.get();
+        let (rw, rh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if rw <= 0.0 || rh <= 0.0 {
+            return None;
+        }
+        let k = (rw / 960.0).clamp(0.55, 2.0);
+        let rgba = |color: u32, pct: u32| {
+            let mut c: Hsla = rgb(color).into();
+            c.a = pct.min(100) as f32 / 100.0;
+            c
+        };
+        let weight = |w: u32| match w {
+            0..=450 => FontWeight::NORMAL,
+            451..=550 => FontWeight::MEDIUM,
+            551..=650 => FontWeight::SEMIBOLD,
+            _ => FontWeight::BOLD,
+        };
+        let pad_x = settings.dual_box_pad_x as f32 * k;
+        let pad_y = settings.dual_box_pad_y as f32 * k;
+        let radius = settings.dual_box_radius as f32 * k;
+        let gap = settings.dual_row_gap as f32 * k;
+        let line = |text: String, font: &str, size: u32, color: u32, bg: u32, bg_op: u32, w: u32| {
+            div()
+                .text_center()
+                .px(px(pad_x))
+                .py(px(pad_y))
+                .rounded(px(radius))
+                .bg(rgba(bg, bg_op))
+                .text_color(rgba(color, 100))
+                .font_family(crate::player::controller::caption_font(font))
+                .text_size(px((size as f32 * k).max(11.0)))
+                .line_height(px((size as f32 * 1.35 * k).max(14.0)))
+                .font_weight(weight(w))
+                .child(text)
+        };
+        // bottom offset: the setting's percent of the player height, lifted
+        // above the controls while they show (same lift as libmpv captions)
+        let lift = if show_controls && !mini {
+            let s = self.seek_bounds.get();
+            let l = f32::from(bounds.origin.y + bounds.size.height - s.origin.y) + 10.0;
+            if l > 0.0 && l < rh / 2.0 { l } else { 0.0 }
+        } else {
+            0.0
+        };
+        let bottom = rh * (settings.dual_pos_y.min(45) as f32 / 100.0) + lift;
+        let max_w = (rw * (settings.dual_box_width.clamp(30, 100) as f32 / 100.0)).min(1100.0 * k);
+        let orig_el = show_orig.then(|| {
+            line(
+                orig,
+                &settings.dual_orig_font,
+                settings.dual_orig_size,
+                settings.dual_orig_color,
+                settings.dual_orig_bg,
+                settings.dual_orig_bg_opacity,
+                settings.dual_orig_weight,
+            )
+        });
+        let trans_el = show_trans.then(|| {
+            line(
+                trans,
+                &settings.dual_trans_font,
+                settings.dual_trans_size,
+                settings.dual_trans_color,
+                settings.dual_trans_bg,
+                settings.dual_trans_bg_opacity,
+                settings.dual_trans_weight,
+            )
+        });
+        let mut stack = div().flex().flex_col().items_center().gap(px(gap)).max_w(px(max_w));
+        if settings.dual_order == "trans-top" {
+            if let Some(e) = trans_el {
+                stack = stack.child(e);
+            }
+            if let Some(e) = orig_el {
+                stack = stack.child(e);
+            }
+        } else {
+            if let Some(e) = orig_el {
+                stack = stack.child(e);
+            }
+            if let Some(e) = trans_el {
+                stack = stack.child(e);
+            }
+        }
+        Some(
+            div()
+                .absolute()
+                .left(px(0.))
+                .w_full()
+                .bottom(px(bottom))
+                .flex()
+                .justify_center()
+                .child(stack)
+                .into_any_element(),
+        )
+    }
+
     /// Archived annotations over the video picture (letterboxing left out).
     fn render_annotations(
         &mut self,
@@ -2911,12 +3040,19 @@ impl PlayerView {
                 let cur = pl.caption;
                 let tracks = pl.streams.as_ref().map(|s| s.captions.clone()).unwrap_or_default();
                 let auto_label = translate(" (auto-generated)");
+                let dual_on = store::settings_snapshot().dual_enabled && pl.caption.is_some();
                 panel = panel
                     .child(header("Subtitles/CC", Menu::Main, cx))
                     .child(row("cap-opts".into(), Some("settings"), translate("Options").into(), Some(String::new()), false).on_click(cx.listener(|t, _, _, cx| {
                         t.menu = Some(Menu::CaptionOptions);
                         cx.notify();
                     })))
+                    .child(
+                    row("cap-dual".into(), Some("captions"), translate("Bilingual subtitles").into(), Some(translate(if dual_on { "On" } else { "Off" }).into()), false).on_click(cx.listener(|t, _, _, cx| {
+                        t.menu = Some(Menu::DualSubs);
+                        cx.notify();
+                    })),
+                )
                     .child(
                     row("cap-off".into(), None, translate("Off").into(), None, cur.is_none()).on_click(cx.listener(|t, _, _, cx| {
                         t.menu = None;
@@ -3158,6 +3294,64 @@ impl PlayerView {
                         t.player.read(cx).restyle_captions();
                         // back to the list, like youtube.com, to change something else
                         t.menu = Some(Menu::CaptionOptions);
+                        cx.notify();
+                    })));
+                }
+            }
+            Menu::DualSubs => {
+                use crate::player::dualsub::{DUAL_ENGINES, DUAL_TARGETS};
+                let s = store::settings_snapshot();
+                let engine = DUAL_ENGINES.iter().find(|(k, _)| *k == s.dual_engine).map(|(_, l)| translate(l)).unwrap_or("Auto");
+                let lang = DUAL_TARGETS.iter().find(|(k, _)| *k == s.dual_target_lang).map(|(_, l)| translate(l)).unwrap_or("Chinese (Simplified)");
+                let dual_on = s.dual_enabled && pl.caption.is_some();
+                panel = panel
+                    .child(header("Bilingual subtitles", Menu::Captions, cx))
+                    .child(row("dual-on".into(), None, translate("Enable").into(), Some(translate(if dual_on { "On" } else { "Off" }).into()), dual_on).on_click(cx.listener(|t, _, _, cx| {
+                        let on = !(store::settings_snapshot().dual_enabled && t.player.read(cx).caption.is_some());
+                        t.player.update(cx, |p, cx| p.set_dual_enabled(on, cx));
+                        cx.notify();
+                    })))
+                    .child(row("dual-engine".into(), None, translate("Translation engine").into(), Some(engine.to_string()), false).on_click(cx.listener(|t, _, _, cx| {
+                        t.menu = Some(Menu::DualEngine);
+                        cx.notify();
+                    })))
+                    .child(row("dual-lang".into(), None, translate("Translate into").into(), Some(lang.to_string()), false).on_click(cx.listener(|t, _, _, cx| {
+                        t.menu = Some(Menu::DualLang);
+                        cx.notify();
+                    })))
+                    .child(row("dual-sent".into(), None, translate("Whole sentences").into(), Some(translate(if s.dual_sentence_mode { "On" } else { "Off" }).into()), false).on_click(cx.listener(|t, _, _, cx| {
+                        store::update_settings(|s| s.dual_sentence_mode = !s.dual_sentence_mode);
+                        t.player.update(cx, |p, cx| p.apply_settings(cx));
+                        cx.notify();
+                    })))
+                    .child(row("dual-panel".into(), None, translate("Subtitle list").into(), Some(translate(if s.dual_panel { "On" } else { "Off" }).into()), false).on_click(cx.listener(|_, _, _, cx| {
+                        store::update_settings(|s| s.dual_panel = !s.dual_panel);
+                        cx.refresh_windows();
+                        cx.notify();
+                    })));
+            }
+            Menu::DualEngine => {
+                use crate::player::dualsub::DUAL_ENGINES;
+                let cur = store::settings_snapshot().dual_engine.clone();
+                panel = panel.child(header("Translation engine", Menu::DualSubs, cx));
+                for &(value, label) in DUAL_ENGINES {
+                    panel = panel.child(row(SharedString::from(format!("de-{value}")), None, translate(label).into(), None, cur == value).on_click(cx.listener(move |t, _, _, cx| {
+                        store::update_settings(|s| s.dual_engine = value.to_string());
+                        t.player.update(cx, |p, cx| p.apply_settings(cx));
+                        t.menu = Some(Menu::DualSubs);
+                        cx.notify();
+                    })));
+                }
+            }
+            Menu::DualLang => {
+                use crate::player::dualsub::DUAL_TARGETS;
+                let cur = store::settings_snapshot().dual_target_lang.clone();
+                panel = panel.child(header("Translate into", Menu::DualSubs, cx));
+                for &(value, label) in DUAL_TARGETS {
+                    panel = panel.child(row(SharedString::from(format!("dl-{value}")), None, translate(label).into(), None, cur == value).on_click(cx.listener(move |t, _, _, cx| {
+                        store::update_settings(|s| s.dual_target_lang = value.to_string());
+                        t.player.update(cx, |p, cx| p.apply_settings(cx));
+                        t.menu = Some(Menu::DualSubs);
                         cx.notify();
                     })));
                 }
