@@ -1031,5 +1031,6 @@
   "Semibold": "Semibold",
   "Bold": "Bold",
   "https://api.deepseek.com/v1": "https://api.deepseek.com/v1",
-  "deepseek-chat": "deepseek-chat"
+  "deepseek-chat": "deepseek-chat",
+  "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897": "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897"
 }

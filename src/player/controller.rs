@@ -1896,25 +1896,30 @@ impl Player {
                     Some(job) => {
                         let j2 = job.clone();
                         let res = blocking(move || dualsub::run_job(&j2)).await;
-                        let _ = this.update(cx, |p, cx| {
-                            let s = store::settings_snapshot();
-                            let changed = p.dual.finish_job(&job, res, &s);
-                            if p.dual.take_tlang_retry() {
-                                p.retry_tlang(epoch, cx);
-                            }
-                            if changed {
-                                cx.notify();
-                            }
-                        });
-                        let pace = match job.kind {
-                            dualsub::JobKind::Gtx => dualsub::GTX_MIN_INTERVAL_MS,
-                            dualsub::JobKind::Llm => dualsub::BYO_MIN_INTERVAL_MS,
-                        };
-                        cx.background_executor().timer(Duration::from_millis(pace)).await;
+                        let wait = this
+                            .update(cx, |p, cx| {
+                                let s = store::settings_snapshot();
+                                let changed = p.dual.finish_job(&job, res, &s);
+                                if p.dual.take_tlang_retry() {
+                                    p.retry_tlang(epoch, cx);
+                                }
+                                if changed {
+                                    cx.notify();
+                                }
+                                let base = match job.kind {
+                                    dualsub::JobKind::Gtx => dualsub::GTX_MIN_INTERVAL_MS,
+                                    dualsub::JobKind::Llm => dualsub::BYO_MIN_INTERVAL_MS,
+                                };
+                                base.max(p.dual.cooldown_ms)
+                            })
+                            .unwrap_or(0);
+                        if wait > 0 {
+                            cx.background_executor().timer(Duration::from_millis(wait)).await;
+                        }
                     }
                     None => {
                         // idle: wait for the playhead to move (or the epoch to end)
-                        cx.background_executor().timer(Duration::from_millis(120)).await;
+                        cx.background_executor().timer(Duration::from_millis(60)).await;
                         let keep = this
                             .update(cx, |p, _| p.dual.epoch == epoch && p.dual.machine && p.dual.loaded)
                             .unwrap_or(false);

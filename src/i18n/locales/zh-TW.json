@@ -1031,5 +1031,6 @@
   "Semibold": "半粗",
   "Bold": "粗體",
   "https://api.deepseek.com/v1": "https://api.deepseek.com/v1",
-  "deepseek-chat": "deepseek-chat"
+  "deepseek-chat": "deepseek-chat",
+  "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897": "用於瀏覽、播放、縮圖和翻譯的代理，例如 http://127.0.0.1:7897"
 }

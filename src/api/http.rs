@@ -275,6 +275,29 @@ pub fn get_json_status(url: &str) -> Result<(u16, Value)> {
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
 }
 
+/// Like `get_json_status`, with its own deadline. Translation endpoints get a
+/// short one so a blocked or hung endpoint cannot stall the subtitle worker
+/// for the 30s global timeout on every sentence.
+pub fn get_json_status_timeout(url: &str, timeout: Duration) -> Result<(u16, Value)> {
+    let request = agent().get(url).config().timeout_global(Some(timeout)).build();
+    let mut resp = request.header("Accept", "application/json").call()?;
+    let status = resp.status().as_u16();
+    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
+/// Like `post_json_status`, with its own deadline (LLM replies take longer
+/// than the keyless endpoint, so the caller picks the budget).
+pub fn post_json_status_timeout(
+    url: &str,
+    body: &Value,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<(u16, Value)> {
+    let request = agent().post(url).config().timeout_global(Some(timeout)).build();
+    send_json_status(request, body, headers)
+}
+
 pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value> {
     let mut req = agent().post(url).header("Content-Type", "application/json");
     for (k, v) in headers {

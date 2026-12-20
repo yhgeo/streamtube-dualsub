@@ -17,13 +17,15 @@ Stream Tube Windows 桌面客户端。扩展是浏览器 DOM 覆盖层 + content
 | 译文缺头修复（错位 tlang 先拼整句再退回单条） | `unit_trans`：`Some(false)` 先 `tlang_span_text` 再 `nearest_tcue` | 同上 |
 | 残句标点（"。"单独上屏）不覆盖上一句 | `is_stranded_mark` → `Trans::Hold`，保留上一句译文 | 同上 |
 | 同语言轨 / 译文回声 → 单行显示；隐藏原文行时译文行承接原文 | `Trans::SameLang` + `show_original` 规则 | 同上 |
-| 每句预取（活跃句优先，向前 4 句；面板打开时 8 句） | `next_job` + 1200ms/250ms 节流 worker | `controller.rs` |
+| 每句预取 | `next_job`：当前句插队，其余按播放位置向后整轨预取（绕回开头），空闲 60ms 轮询 | 同上 |
+| 延迟 / 超时修复 | gtx 单次请求 6 秒超时（原全局 30 秒）、节流 400ms（原 1200ms）、限流指数退避 1.5→15 秒且不丢弃句子、网络失败 2 次即回退 tlang；等待中的句子保留上一句译文，2.5 秒后才清空（不再显示 `…` 气泡） | 同上 |
+| 代理 | 设置 → 后端与网络 → 代理 填 `http://127.0.0.1:7897`（Clash），翻译与 YouTube 请求都走它；`gh`/curl 需另设 `HTTPS_PROXY` | `settings.rs` |
 | 画面双语覆盖层（原文/译文各自字体、字号、颜色、字重、背景色、背景不透明度；顺序、行距、宽度、圆角、内边距、距底距离） | GPUI 覆盖层 `render_dual_overlay`，按播放器宽度缩放 | `src/player/view.rs` |
 | 侧栏字幕列表（时间码 + 原文 + 译文，点击跳转，跟随当前句） | 播放器右侧面板 `render_subtitle_panel`（同章节面板样式），当前句高亮并自动滚动 | `src/ui/pages/watch.rs` |
 | CC 旁小箭头菜单 | 播放器 CC 菜单新增「双语字幕」子菜单：启用/引擎/目标语言/整句/字幕列表 | `src/player/view.rs` |
 | 设置页（引擎、目标语言、BYO Key、字幕外观与预览） | 设置新增「Bilingual subtitles」分区，含实时预览 | `src/ui/pages/settings.rs` |
 | 设置键与热更新 | `Settings` 新增 `dual_*` 字段（serde default，旧配置自动兼容） | `src/store.rs` |
-| 44 种界面语言 | 客户端 15 个语言包同步新增 48 个键（zh-CN / zh-TW 翻译，其余回退英文） | `src/i18n/locales/*.json` |
+| 44 种界面语言 | 客户端 15 个语言包同步新增 49 个键（zh-CN / zh-TW 翻译，其余回退英文）；zh-CN 全量重译润色（1034 条，统一“你”、修正误译与英文残留） | `src/i18n/locales/*.json` |
 
 ## 没有照搬的部分（以及原因）
 
@@ -51,7 +53,7 @@ src/player/view.rs       render_dual_overlay + CC 菜单双语字幕子菜单
 src/ui/pages/watch.rs    render_subtitle_panel（右侧字幕列表）
 src/ui/pages/settings.rs Section::Subtitles + dual_preview
 src/store.rs             Settings 新增 dual_* 字段与默认值
-src/i18n/locales/*.json  15 个语言包各 +48 键
+src/i18n/locales/*.json  15 个语言包各 +49 键
 ```
 
 ## 验证与云端构建
@@ -87,3 +89,22 @@ src/i18n/locales/*.json  15 个语言包各 +48 键
 
 下载 artifact 走代理（Clash 端口 7897）：`gh` 默认不读系统代理，需要
 `export HTTPS_PROXY=http://127.0.0.1:7897 HTTP_PROXY=http://127.0.0.1:7897`。
+
+### 本机工具链（D 盘，不占 C 盘）
+
+`D:\Tools\streamtube-build\`：
+- `rustenv\r3`、`rustenv\c3`、`rustenv\cargo\bin`：Rust 1.100.1 `x86_64-pc-windows-gnu`
+  （MinGW gcc 链接，不依赖 MSVC）——能 `cargo check` / `cargo test`，也可以链接生成
+  Windows exe，但正式发布包仍以 Actions 的 MSVC 构建为准。
+- `st-target`：整包 `cargo check` 的 target 缓存
+- `dualtest`：`dualsub.rs` 的独立单测桩工程
+
+```bash
+# 本机增量检查（首次 7 分钟，之后几秒）
+cd "D:/.Project-FJUT/WorkBuddy/Youtube双语字幕/streamtube"
+export RUSTUP_HOME=/d/Tools/streamtube-build/rustenv/r3
+export CARGO_HOME=/d/Tools/streamtube-build/rustenv/c3
+export CARGO_TARGET_DIR=/d/Tools/streamtube-build/st-target
+export PATH="/d/Tools/streamtube-build/rustenv/cargo/bin:$PATH"
+cargo check --message-format short
+```

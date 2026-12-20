@@ -32,11 +32,19 @@ pub const CHAR_CAP_MAX: usize = 165;
 pub const PAUSE_BREAK_MS: u64 = 500;
 pub const SENTENCE_HOLD_MS: u64 = 900;
 pub const ZERO_DUR_FLOOR_MS: u64 = 1000;
-pub const PREFETCH_GROUPS: usize = 4;
-pub const PENDING_ELLIPSIS_MS: u64 = 400;
-pub const GTX_MIN_INTERVAL_MS: u64 = 1200;
+/// How long a still-pending sentence keeps the previous translation on screen
+/// before the translation line goes blank (no "…" placeholder bubble).
+pub const PENDING_CLEAR_MS: u64 = 2500;
+/// Pacing between keyless gtx requests. The old 1200ms (the extension's
+/// conservative default) let a 4-sentence window fall behind real speech.
+pub const GTX_MIN_INTERVAL_MS: u64 = 400;
 pub const BYO_MIN_INTERVAL_MS: u64 = 250;
-pub const GTX_FALLBACK_FAILS: u32 = 3;
+/// A blocked/hung translation endpoint must fail fast: the global 30s HTTP
+/// timeout used to stall the worker for half a minute on every sentence.
+pub const GTX_TIMEOUT_SECS: u64 = 6;
+pub const LLM_TIMEOUT_SECS: u64 = 30;
+/// Consecutive network failures before auto mode retries YouTube's own track.
+pub const GTX_FALLBACK_FAILS: u32 = 2;
 pub const PANEL_MAX_ROWS: usize = 6000;
 const NEAREST_TCUE_TOLERANCE_MS: u64 = 1200;
 
@@ -618,7 +626,8 @@ fn gtx_translate_attempt(text: &str, target: &str, retry: bool) -> Result<String
         http::urlencode(target),
         http::urlencode(text)
     );
-    let (status, data) = http::get_json_status(&url).map_err(|_| TranslateError::netfail("translate fetch failed"))?;
+    let (status, data) = http::get_json_status_timeout(&url, std::time::Duration::from_secs(GTX_TIMEOUT_SECS))
+        .map_err(|_| TranslateError::netfail("translate fetch failed"))?;
     if matches!(status, 429 | 403 | 503) {
         return Err(TranslateError::limited(format!("translate http {status}")));
     }
@@ -675,8 +684,13 @@ pub fn llm_translate(text: &str, target: &str, base_url: &str, model: &str, key:
         headers.push(("Authorization", auth.as_str()));
     }
     // post_json_status keeps HTTP error statuses for rate-limit detection.
-    let (status, data) = http::post_json_status(&endpoint, &body, &headers)
-        .map_err(|e| TranslateError::netfail(format!("llm fetch failed: {e}")))?;
+    let (status, data) = http::post_json_status_timeout(
+        &endpoint,
+        &body,
+        &headers,
+        std::time::Duration::from_secs(LLM_TIMEOUT_SECS),
+    )
+    .map_err(|e| TranslateError::netfail(format!("llm fetch failed: {e}")))?;
     if matches!(status, 429 | 503) {
         return Err(TranslateError::limited(format!("llm http {status}")));
     }
@@ -755,6 +769,9 @@ pub struct DualState {
     pub tlang_retry: bool,
     pub net_fails: u32,
     pub tlang_failed_status: u16,
+    /// extra wait the worker must honour before the next request (rate-limit
+    /// backoff); reset to 0 on success
+    pub cooldown_ms: u64,
     /// width / font size the groups were built with
     cap_width: f32,
     cap_size: f32,
@@ -794,6 +811,7 @@ impl Default for DualState {
             tlang_retry: false,
             net_fails: 0,
             tlang_failed_status: 0,
+            cooldown_ms: 0,
             cap_width: 1100.0,
             cap_size: 22.0,
         }
@@ -1089,10 +1107,12 @@ impl DualState {
                 }
             }
             Trans::Pending => {
-                if self.pending_since.is_some_and(|s| s.elapsed().as_millis() as u64 >= PENDING_ELLIPSIS_MS) {
-                    "…".into()
+                // Keep the previous translation while the answer is on its way;
+                // if it still has not arrived after the grace period the line
+                // goes blank (single original line) instead of a "…" bubble.
+                if self.pending_since.is_some_and(|s| s.elapsed().as_millis() as u64 >= PENDING_CLEAR_MS) {
+                    String::new()
                 } else {
-                    // keep the previous translation until the answer arrives
                     prev.to_string()
                 }
             }
@@ -1129,12 +1149,13 @@ impl DualState {
             }
             Some(i) => {
                 if self.active == Some(i) {
-                    // a pending sentence turns into "…" after the grace period
+                    // a pending sentence stops holding the previous translation
+                    // once the grace period is over
                     if self.unit_trans(i) == Trans::Pending
-                        && self.shown_trans != "…"
-                        && self.pending_since.is_some_and(|s| s.elapsed().as_millis() as u64 >= PENDING_ELLIPSIS_MS)
+                        && !self.shown_trans.is_empty()
+                        && self.pending_since.is_some_and(|s| s.elapsed().as_millis() as u64 >= PENDING_CLEAR_MS)
                     {
-                        self.shown_trans = "…".into();
+                        self.shown_trans.clear();
                         self.revision = self.revision.wrapping_add(1);
                         return true;
                     }
@@ -1196,21 +1217,25 @@ impl DualState {
         })
     }
 
-    /// Next translation to run: the watched sentence first, then a small
-    /// prefetch window ahead (wider while the subtitle list panel is open).
+    /// Next translation to run. The watched sentence jumps the queue; when it
+    /// is already cached the worker keeps translating forward from the playhead
+    /// through the rest of the track (and wraps around to earlier sentences),
+    /// so whatever the viewer reaches next is already cached instead of
+    /// arriving a sentence late.
     pub fn next_job(&mut self, s: &Settings) -> Option<Job> {
         if !self.loaded || self.same_lang || !self.machine || self.groups.is_empty() {
             return None;
         }
-        if let Some(i) = self.active {
+        let start = self.active.unwrap_or(0).min(self.groups.len() - 1);
+        if self.needs_machine(start) {
+            return self.make_job(start, s);
+        }
+        for i in start + 1..self.groups.len() {
             if self.needs_machine(i) {
                 return self.make_job(i, s);
             }
         }
-        let start = self.active?;
-        let ahead = if s.dual_panel { PREFETCH_GROUPS + 4 } else { PREFETCH_GROUPS };
-        let end = (start + ahead).min(self.groups.len() - 1);
-        for i in start..=end {
+        for i in 0..start {
             if self.needs_machine(i) {
                 return self.make_job(i, s);
             }
@@ -1232,6 +1257,7 @@ impl DualState {
                     return false;
                 }
                 self.net_fails = 0;
+                self.cooldown_ms = 0;
                 // gtx echoing the whole sentence back (source == target) must
                 // not be painted next to the original: cache "" as echo marker
                 let value = if text == job.text.trim() { String::new() } else { text };
@@ -1243,15 +1269,22 @@ impl DualState {
             Err(e) => {
                 if e.netfail {
                     self.net_fails += 1;
+                    self.cooldown_ms = 300;
                     if self.engine == "auto" && self.net_fails >= GTX_FALLBACK_FAILS && self.aligned.is_none() && !self.tlang_retry {
                         self.tlang_retry = true;
                     }
+                    self.failed.insert(job.unit);
                 } else if e.rate_limited {
-                    // the endpoint answered: it is reachable, just busy
+                    // the endpoint answered: it is reachable, just busy. Back
+                    // off and keep the unit queued so it retries instead of
+                    // leaving the sentence untranslated.
                     self.net_fails = 0;
+                    self.cooldown_ms = if self.cooldown_ms == 0 { 1500 } else { (self.cooldown_ms * 2).min(15_000) };
+                } else {
+                    self.cooldown_ms = 200;
+                    self.failed.insert(job.unit);
                 }
-                self.failed.insert(job.unit);
-                // clear a pending "…" once the unit is marked failed
+                // drop a stale previous translation once the unit is settled
                 self.refresh_active(s)
             }
         }
@@ -1592,5 +1625,80 @@ mod tests {
         assert!(looks_partial("你好 hello world this is still english text here", "hello world this is still english text here", "zh-CN"));
         assert!(!looks_partial("你好世界，这是完整的中文翻译内容，没有英文残留", "hello world this is a test sentence", "zh-CN"));
         assert!(!looks_partial("hello", "hello", "fr"));
+    }
+
+    #[test]
+    fn worker_prefetches_the_whole_track_ahead_of_the_playhead() {
+        let mut s = settings();
+        s.dual_engine = "gtx".into();
+        let mut state = DualState::default();
+        let epoch = state.begin_load("vid", 0, "key");
+        let cues: Vec<Cue> = (0..20).map(|i| cue(i * 3000, 2500, &format!("Sentence {i}"), i * 3000 + 2400)).collect();
+        state.adopt(epoch, "en", false, cues, None, &s, 1100.0);
+        state.tick(0.1, true);
+        let mut jobs = Vec::new();
+        while let Some(job) = state.next_job(&s) {
+            jobs.push(job.unit);
+            state.finish_job(&job, Ok(format!("译文 {}", job.unit)), &s);
+        }
+        // active first, then every remaining sentence in order — no 4-sentence window
+        assert_eq!(jobs, (0..20).collect::<Vec<_>>());
+        assert_eq!(state.trans.len(), 20);
+    }
+
+    #[test]
+    fn active_sentence_jumps_the_prefetch_queue() {
+        let mut s = settings();
+        s.dual_engine = "gtx".into();
+        let mut state = DualState::default();
+        let epoch = state.begin_load("vid", 0, "key");
+        let cues: Vec<Cue> = (0..10).map(|i| cue(i * 3000, 2500, &format!("Sentence {i}"), i * 3000 + 2400)).collect();
+        state.adopt(epoch, "en", false, cues, None, &s, 1100.0);
+        state.tick(0.1, true); // active 0
+        let j0 = state.next_job(&s).unwrap();
+        state.finish_job(&j0, Ok("零".into()), &s);
+        let j1 = state.next_job(&s).unwrap();
+        assert_eq!(j1.unit, 1, "prefetch moves forward");
+        // jump to sentence 7: it must be served next, before the prefetch continues
+        state.tick(7.0 * 3.0 + 0.5, true);
+        let j = state.next_job(&s).unwrap();
+        assert_eq!(j.unit, 7);
+    }
+
+    #[test]
+    fn rate_limit_backs_off_and_retries_instead_of_dropping_the_sentence() {
+        let mut s = settings();
+        s.dual_engine = "gtx".into();
+        let mut state = DualState::default();
+        let epoch = state.begin_load("vid", 0, "key");
+        state.adopt(epoch, "en", false, vec![cue(0, 2000, "Hello", 1900)], None, &s, 1100.0);
+        state.tick(0.1, true);
+        let job = state.next_job(&s).unwrap();
+        let limited = TranslateError { netfail: false, rate_limited: true, message: "429".into() };
+        state.finish_job(&job, Err(limited), &s);
+        assert_eq!(state.cooldown_ms, 1500);
+        assert!(!state.failed.contains(&0), "rate-limited sentence stays queued");
+        let again = state.next_job(&s).unwrap();
+        assert_eq!(again.unit, 0);
+        state.finish_job(&again, Ok("你好".into()), &s);
+        assert_eq!(state.cooldown_ms, 0);
+        assert_eq!(state.trans.get(&0).map(String::as_str), Some("你好"));
+    }
+
+    #[test]
+    fn two_network_failures_ask_for_the_youtube_track_again() {
+        let s = settings(); // auto
+        let mut state = DualState::default();
+        let epoch = state.begin_load("vid", 0, "key");
+        state.adopt(epoch, "en", false, vec![cue(0, 2000, "Hello", 1900), cue(3000, 2000, "World", 4900)], Some(Err(0)), &s, 1100.0);
+        assert!(state.machine);
+        state.tick(0.1, true);
+        let j = state.next_job(&s).unwrap();
+        let netfail = TranslateError { netfail: true, rate_limited: false, message: "timeout".into() };
+        state.finish_job(&j, Err(netfail.clone()), &s);
+        assert!(!state.take_tlang_retry());
+        let j2 = state.next_job(&s).unwrap();
+        state.finish_job(&j2, Err(netfail), &s);
+        assert!(state.take_tlang_retry(), "auto mode retries tlang after two network failures");
     }
 }

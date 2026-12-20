@@ -1580,7 +1580,7 @@ impl SettingsPage {
                 cx,
             ))
             .child(row("Use IPv4 only", "Force IPv4 for new requests. Turn this off if YouTube flags your IPv4 connection.", switch("ipv4", s.ipv4_only, |s, v| s.ipv4_only = v, cx), cx))
-            .child(row("Proxy", "Restart required", text_field(&self.input("proxy"), 320., cx), cx))
+            .child(row("Proxy", "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897", text_field(&self.input("proxy"), 320., cx), cx))
             .child(row("Update yt-dlp", "", pill("ytu", Some("refresh-cw"), "Update", cx).on_click(|_, _, cx| {
                 cx.spawn(async move |cx| {
                     let out = blocking(|| {
