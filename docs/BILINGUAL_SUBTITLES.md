@@ -20,8 +20,8 @@ Stream Tube Windows 桌面客户端。扩展是浏览器 DOM 覆盖层 + content
 | 每句预取 | `next_job`：当前句插队，其余按播放位置向后整轨预取（绕回开头），空闲 60ms 轮询 | 同上 |
 | 延迟 / 超时修复 | gtx 单次请求 6 秒超时（原全局 30 秒）、节流 400ms（原 1200ms）、限流指数退避 1.5→15 秒且不丢弃句子、网络失败 2 次即回退 tlang；等待中的句子保留上一句译文，2.5 秒后才清空（不再显示 `…` 气泡） | 同上 |
 | 代理 | 设置 → 后端与网络 → 代理 填 `http://127.0.0.1:7897`（Clash），翻译与 YouTube 请求都走它；`gh`/curl 需另设 `HTTPS_PROXY` | `settings.rs` |
-| 画面双语覆盖层（原文/译文各自字体、字号、颜色、字重、背景色、背景不透明度；顺序、行距、宽度、圆角、内边距、距底距离） | GPUI 覆盖层 `render_dual_overlay`，按播放器宽度缩放 | `src/player/view.rs` |
-| 侧栏字幕列表（时间码 + 原文 + 译文，点击跳转，跟随当前句） | 播放器右侧面板 `render_subtitle_panel`（同章节面板样式），当前句高亮并自动滚动 | `src/ui/pages/watch.rs` |
+| 画面双语覆盖层（原文/译文各自字体、字号、颜色、字重、背景色、背景不透明度；顺序、行距、宽度、圆角、内边距、距底距离） | GPUI 覆盖层 `render_dual_overlay`；字号 10–44，按逻辑像素 1:1 显示，仅在窄窗口（<1600px）缩到 0.7 倍，不再随大窗/全屏放大 | `src/player/view.rs` |
+| 侧栏字幕列表（时间码 + 原文 + 译文，点击跳转，跟随当前句） | 播放器右侧面板 `render_subtitle_panel`：固定行高 56px 虚拟滚动，只构建可见窗口 ±2 行（`panel_rows_range`），当前句高亮并自动滚动到视口 35% 处 | `src/ui/pages/watch.rs` |
 | CC 旁小箭头菜单 | 播放器 CC 菜单新增「双语字幕」子菜单：启用/引擎/目标语言/整句/字幕列表 | `src/player/view.rs` |
 | 设置页（引擎、目标语言、BYO Key、字幕外观与预览） | 设置新增「Bilingual subtitles」分区，含实时预览 | `src/ui/pages/settings.rs` |
 | 设置键与热更新 | `Settings` 新增 `dual_*` 字段（serde default，旧配置自动兼容） | `src/store.rs` |
@@ -34,6 +34,7 @@ Stream Tube Windows 桌面客户端。扩展是浏览器 DOM 覆盖层 + content
 - **画面内浮动列表 + 拖拽定位**：客户端已有右侧面板与章节面板同款布局，位置用设置里的
   「距底部距离 %」调节；拖拽手柄在 GPUI 里需要额外命中测试层，暂未做。
 - **popup / sidePanel 双入口**：客户端没有浏览器弹窗，入口收敛为「CC 菜单 + 设置页」。
+- **非 Windows 客户端与打包**：已移除 `Android/`、`packaging/linux`、`flake.*`、`userscript/`、Linux/Android/release workflow、上游截图与 CONTRIBUTING；仅保留 `windows.yml`。
 
 ## 使用
 
@@ -94,8 +95,9 @@ src/i18n/locales/*.json  15 个语言包各 +49 键
 
 `D:\Tools\streamtube-build\`：
 - `rustenv\r3`、`rustenv\c3`、`rustenv\cargo\bin`：Rust 1.100.1 `x86_64-pc-windows-gnu`
-  （MinGW gcc 链接，不依赖 MSVC）——能 `cargo check` / `cargo test`，也可以链接生成
-  Windows exe，但正式发布包仍以 Actions 的 MSVC 构建为准。
+  （MinGW gcc 链接，不依赖 MSVC）——能 `cargo check` / `cargo test`（纯逻辑单测）；
+  整包 release 构建会卡在 `gpui-pre-windows` 的 build.rs（缺 Windows SDK 的 `fxc.exe`
+  着色器编译器），所以正式 exe 一律走 GitHub Actions 的 MSVC 构建，本地不再编译。
 - `st-target`：整包 `cargo check` 的 target 缓存
 - `dualtest`：`dualsub.rs` 的独立单测桩工程
 

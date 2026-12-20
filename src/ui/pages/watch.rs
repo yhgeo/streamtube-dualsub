@@ -88,7 +88,6 @@ pub struct WatchPage {
     subs_shown: (Option<usize>, u64),
     subs_scroll: ScrollHandle,
     subs_scrolled_to: Option<usize>,
-    subs_scroll_pending: bool,
     _sub: Subscription,
     _music: Subscription,
 }
@@ -230,7 +229,6 @@ impl WatchPage {
             subs_shown: (None, 0),
             subs_scroll: ScrollHandle::new(),
             subs_scrolled_to: None,
-            subs_scroll_pending: false,
             _sub: sub,
             _music: cx.observe_global::<crate::ui::music::MusicMode>(|_, cx| cx.notify()),
         };
@@ -1670,20 +1668,28 @@ impl WatchPage {
         )
     }
 
-    /// Bilingual subtitle list beside the player, the client's counterpart of
-    /// the extension's side panel: time code, original and translation per
-    /// sentence, click a row to seek, follows the sentence being spoken.
-    fn render_subtitle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Bilingual subtitle list beside the player: time code, original and
+    /// translation per sentence, click a row to seek, follows the sentence
+    /// being spoken. Only the visible window of rows is built (fixed row
+    /// height + virtual scrolling), so a video with thousands of sentences
+    /// stays smooth.
+    fn render_subtitle_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const ROW_H: f32 = 56.0;
         let settings = store::settings_snapshot();
         if !settings.dual_panel || !settings.dual_enabled {
             self.subs_ticker = None;
             return None;
         }
-        let (rows, active, loading) = {
+        let (total, active, loading, revision) = {
             let r = player(cx).read(cx);
-            (r.dual.panel_rows(&settings), r.dual.active, r.dual.loading)
+            (
+                r.dual.groups.len().min(crate::player::dualsub::PANEL_MAX_ROWS),
+                r.dual.active,
+                r.dual.loading,
+                r.dual.revision,
+            )
         };
-        self.subs_shown = (active, player(cx).read(cx).dual.revision);
+        self.subs_shown = (active, revision);
         if self.subs_ticker.is_none() {
             self.subs_ticker = Some(cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
@@ -1699,17 +1705,34 @@ impl WatchPage {
                 }
             }));
         }
+        let bounds_h = f32::from(self.subs_scroll.bounds().size.height);
+        let view_h = if bounds_h > 0.0 { bounds_h } else { 480.0 };
+        let total_h = total as f32 * ROW_H;
+        // follow the playhead: keep the active sentence around 35% of the view
+        if active.is_some() && self.subs_scrolled_to != active {
+            self.subs_scrolled_to = active;
+            if let Some(i) = active {
+                let target = (i as f32 * ROW_H - view_h * 0.35).clamp(0.0, (total_h - view_h).max(0.0));
+                self.subs_scroll.set_offset(point(px(0.), px(-target)));
+            }
+        }
+        let top = (-f32::from(self.subs_scroll.offset().y)).max(0.0).min((total_h - view_h).max(0.0));
+        let first = (top / ROW_H).floor() as usize;
+        let first = first.saturating_sub(2);
+        let visible = (view_h / ROW_H).ceil() as usize + 5;
+        let last = (first + visible).min(total);
+        let rows = player(cx).read(cx).dual.panel_rows_range(first, last, &settings);
         let p = pal(cx);
         let accent: Hsla = rgb(settings.dual_trans_color).into();
-        let rows_len = rows.len();
+        let rows_len = total;
+        let pl = player(cx);
         let mut list = div()
             .id("subs-list")
             .flex()
             .flex_col()
             .max_h(px(480.))
             .overflow_y_scroll()
-            .track_scroll(&self.subs_scroll)
-            .py_1();
+            .track_scroll(&self.subs_scroll);
         if rows.is_empty() {
             let msg = if loading {
                 translate("Loading subtitles…")
@@ -1717,58 +1740,49 @@ impl WatchPage {
                 translate("No subtitles in this track")
             };
             list = list.child(div().px_3().py_4().text_sm().text_color(p.text2).child(msg.to_string()));
-        }
-        let pl = player(cx);
-        for (i, row) in rows.into_iter().enumerate() {
-            let is_active = row.active;
-            let start = row.start as f64 / 1000.0;
-            let time = crate::player::dualsub::panel_time(row.start);
-            let plc = pl.clone();
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("sub-{i}")))
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .cursor_pointer()
-                    .when(is_active, |d| d.bg(p.hover))
-                    .hover(move |s| s.bg(p.hover))
-                    .child(div().w(px(46.)).flex_none().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.link).child(time))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(div().text_sm().text_color(p.text).child(row.orig))
-                            .when(!row.trans.is_empty(), |d| d.child(div().text_sm().text_color(accent).child(row.trans))),
-                    )
-                    .on_click(move |_, _, cx| {
-                        plc.update(cx, |p, cx| {
-                            p.seek_to(start);
-                            cx.notify();
-                        });
-                    }),
-            );
-        }
-        // follow the playhead: scroll the active sentence into view once layout exists
-        let laid_out = self.subs_scroll.bounds().size.height > px(0.);
-        if laid_out {
-            if active.is_some() && self.subs_scrolled_to != active {
-                self.subs_scrolled_to = active;
-                if let Some(i) = active {
-                    self.subs_scroll.scroll_to_item(i);
-                }
+        } else {
+            let mut window = div().absolute().left(px(0.)).top(px(first as f32 * ROW_H)).w_full().flex().flex_col();
+            for (offset, row) in rows.into_iter().enumerate() {
+                let i = first + offset;
+                let is_active = row.active;
+                let start = row.start as f64 / 1000.0;
+                let time = crate::player::dualsub::panel_time(row.start);
+                let plc = pl.clone();
+                window = window.child(
+                    div()
+                        .id(SharedString::from(format!("sub-{i}")))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .h(px(ROW_H))
+                        .w_full()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .when(is_active, |d| d.bg(p.hover))
+                        .hover(move |s| s.bg(p.hover))
+                        .child(div().w(px(46.)).flex_none().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.link).child(time))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(div().w_full().truncate().text_sm().text_color(p.text).child(row.orig))
+                                .when(!row.trans.is_empty(), |d| {
+                                    d.child(div().w_full().truncate().text_sm().text_color(accent).child(row.trans))
+                                }),
+                        )
+                        .on_click(move |_, _, cx| {
+                            plc.update(cx, |p, cx| {
+                                p.seek_to(start);
+                                cx.notify();
+                            });
+                        }),
+                );
             }
-        } else if !self.subs_scroll_pending {
-            self.subs_scroll_pending = true;
-            cx.on_next_frame(window, |this, _, cx| {
-                this.subs_scroll_pending = false;
-                cx.notify();
-            });
+            list = list.child(div().relative().w_full().h(px(total_h.max(ROW_H))).child(window));
         }
         Some(
             div()
@@ -2358,7 +2372,7 @@ impl Render for WatchPage {
             (Load::Error(e), _) => selectable_text("watch-err", tf!("Could not load video details: {0}", e)).py_4().text_color(p.text2).into_any_element(),
             _ => spinner(cx).into_any_element(),
         };
-        let subtitle_panel = self.render_subtitle_panel(window, cx);
+        let subtitle_panel = self.render_subtitle_panel(cx);
         let chapters_panel = self.render_chapters_panel(cx);
         let queue_panel = self.render_queue_panel(window, cx);
         let chat_panel = self.render_chat((two_col && !theater).then_some(player_h), window, cx);

@@ -1299,10 +1299,20 @@ impl DualState {
 
     /// Rows for the subtitle list: time code, original, translation. Rows past
     /// `PANEL_MAX_ROWS` are dropped (an hour of ASR is a few thousand of them).
+    #[cfg(test)]
     pub fn panel_rows(&self, s: &Settings) -> Vec<PanelRow> {
         let n = self.groups.len().min(PANEL_MAX_ROWS);
-        let mut rows = Vec::with_capacity(n);
-        for i in 0..n {
+        self.panel_rows_range(0, n, s)
+    }
+
+    /// Only rows `[start, end)` — the list panel renders just its visible
+    /// window, so it must not clone thousands of strings on every repaint.
+    pub fn panel_rows_range(&self, start: usize, end: usize, s: &Settings) -> Vec<PanelRow> {
+        let n = self.groups.len().min(PANEL_MAX_ROWS);
+        let start = start.min(n);
+        let end = end.min(n);
+        let mut rows = Vec::with_capacity(end.saturating_sub(start));
+        for i in start..end {
             let g = &self.groups[i];
             let orig = self.orig_texts.get(i).cloned().unwrap_or_else(|| g.text.clone());
             let trans = match self.unit_trans(i) {

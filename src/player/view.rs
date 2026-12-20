@@ -1238,7 +1238,11 @@ impl PlayerView {
         if rw <= 0.0 || rh <= 0.0 {
             return None;
         }
-        let k = (rw / 960.0).clamp(0.55, 2.0);
+        // The sizes in Settings are logical pixels for a desktop player. They
+        // only shrink in narrow frames (mini player, split view); a big window
+        // or full screen never scales them up, so the smallest choice stays
+        // truly small.
+        let k = (rw / 1600.0).clamp(0.7, 1.0);
         let rgba = |color: u32, pct: u32| {
             let mut c: Hsla = rgb(color).into();
             c.a = pct.min(100) as f32 / 100.0;
@@ -1263,8 +1267,8 @@ impl PlayerView {
                 .bg(rgba(bg, bg_op))
                 .text_color(rgba(color, 100))
                 .font_family(crate::player::controller::caption_font(font))
-                .text_size(px((size as f32 * k).max(11.0)))
-                .line_height(px((size as f32 * 1.35 * k).max(14.0)))
+                .text_size(px((size as f32 * k).max(8.0)))
+                .line_height(px((size as f32 * 1.35 * k).max(10.0)))
                 .font_weight(weight(w))
                 .child(text)
         };

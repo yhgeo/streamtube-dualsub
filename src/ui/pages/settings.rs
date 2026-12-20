@@ -266,8 +266,8 @@ fn caption_preview(s: &Settings, size: u32) -> AnyElement {
 
 // ───────────────────────── bilingual subtitle settings ─────────────────────────
 
-const DUAL_ORIG_SIZES: &[(u32, &str)] = &[(14, "14"), (16, "16"), (18, "18"), (20, "20"), (22, "22"), (24, "24"), (28, "28"), (32, "32"), (36, "36"), (40, "40")];
-const DUAL_TRANS_SIZES: &[(u32, &str)] = &[(16, "16"), (18, "18"), (20, "20"), (22, "22"), (24, "24"), (26, "26"), (28, "28"), (32, "32"), (36, "36"), (40, "40"), (44, "44")];
+const DUAL_ORIG_SIZES: &[(u32, &str)] = &[(10, "10"), (11, "11"), (12, "12"), (13, "13"), (14, "14"), (15, "15"), (16, "16"), (18, "18"), (20, "20"), (22, "22"), (24, "24"), (28, "28"), (32, "32"), (36, "36"), (40, "40")];
+const DUAL_TRANS_SIZES: &[(u32, &str)] = &[(10, "10"), (11, "11"), (12, "12"), (13, "13"), (14, "14"), (15, "15"), (16, "16"), (18, "18"), (20, "20"), (22, "22"), (24, "24"), (26, "26"), (28, "28"), (32, "32"), (36, "36"), (40, "40"), (44, "44")];
 const DUAL_WEIGHTS: &[(u32, &str)] = &[(400, "Normal"), (500, "Medium"), (600, "Semibold"), (700, "Bold")];
 const DUAL_BOX_WIDTHS: &[(u32, &str)] = &[(60, "60%"), (70, "70%"), (80, "80%"), (88, "88%"), (92, "92%"), (96, "96%"), (100, "100%")];
 const DUAL_RADII: &[(u32, &str)] = &[(0, "0"), (4, "4"), (8, "8"), (12, "12"), (16, "16")];
@@ -307,7 +307,7 @@ fn dual_preview(s: &Settings, cx: &App) -> AnyElement {
             .rounded(px((s.dual_box_radius as f32 * 0.5).max(0.0)))
             .bg(tint(bg, bg_op))
             .font_family(crate::player::controller::caption_font(font))
-            .text_size(px((size as f32 * 0.5).max(10.0)))
+            .text_size(px((size as f32 * 0.6).max(7.0)))
             .text_color(tint(color, 100))
             .font_weight(weight(w))
             .child(text.to_string())
