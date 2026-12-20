@@ -54,18 +54,36 @@ src/store.rs             Settings 新增 dual_* 字段与默认值
 src/i18n/locales/*.json  15 个语言包各 +48 键
 ```
 
-## 验证
-
-```powershell
-# 纯逻辑单测（与客户端同源，可在完整工程里跑）
-cargo test dualsub
-
-# 构建（Windows）
-cargo build --release
-```
+## 验证与云端构建
 
 > 本机交付时没有 MSVC 构建环境，改用 Rust 1.100.1 GNU 工具链验证：
 > 整包 `cargo check` 通过（只剩仓库原有的 `is_watched` 未使用警告）；
 > `dualsub.rs` 的 20 个单测在独立桩工程里全部通过；
 > 15 个语言包的键数（1033）与占位符一致性已按 `i18n.rs` 测试规则校验。
-> 未在本机做 release 链接构建（需要 MSVC + `libmpv-2.dll`）。
+
+### GitHub Actions（Windows release 构建）
+
+仓库：<https://github.com/yhgeo/streamtube-dualsub>（公开，fork 自上游 + 双语字幕提交）。
+上游自带的 `.github/workflows/windows.yml` 直接可用，本次追加了两个输入：
+
+| 触发 | 行为 |
+|---|---|
+| push 到 `main` | `cargo build --release --locked` + `cargo test --release --locked`（不打包） |
+| Actions → Windows build → Run workflow，`package=true` | 额外下载 libmpv、编译 Vulkan loader、Inno Setup 安装包 + 便携 zip，上传 `windows-x64` artifact |
+| 同上，再加 `tests=false` | 跳过 `cargo test`，只构建 + 打包（返工最快） |
+
+实测耗时（2026-12-20，windows-latest 4 vCPU）：
+
+| 场景 | 耗时 |
+|---|---|
+| 首次冷缓存（Build+Test+Package） | 28 分钟（Build 21 分、Test 5 分、打包 2 分） |
+| 二次构建，rust-cache 命中 | 14.5 分钟（Build 6.5 分、Test 5 分、其余 2.5 分） |
+| `tests=false` 只打包 | 实际执行约 8 分钟（Build 5.5 分、打包 2.5 分） |
+
+本机下载产物（`streamtube/dist/`）：
+- `StreamTube-1.0.7-setup.exe`（44 MB，安装包）
+- `StreamTube-1.0.7-windows-x64.zip`（63 MB，便携版）
+- `StreamTube-1.0.7-windows-x64/`（已解压，直接运行 `streamtube.exe`）
+
+下载 artifact 走代理（Clash 端口 7897）：`gh` 默认不读系统代理，需要
+`export HTTPS_PROXY=http://127.0.0.1:7897 HTTP_PROXY=http://127.0.0.1:7897`。
