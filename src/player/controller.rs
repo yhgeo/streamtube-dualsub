@@ -2172,7 +2172,8 @@ impl Player {
                         return None;
                     }
                     let s = store::settings_snapshot();
-                    Some(p.danmaku.next_trans_batch(&s))
+                    let max = if s.danmaku_engine == "local" { 1 } else { danmaku::BATCH_MAX };
+                    Some(p.danmaku.next_trans_batch_limited(&s, max))
                 });
                 let Ok(Some(texts)) = batch else { break };
                 if texts.is_empty() {
@@ -2180,7 +2181,8 @@ impl Player {
                     continue;
                 }
                 let s = store::settings_snapshot();
-                let engine = s.dual_engine.clone();
+                let engine = s.danmaku_engine.clone();
+                let local_engine = engine == "local";
                 let target = s.dual_target_lang.clone();
                 let base_url = s.dual_byo_base_url.clone();
                 let model = s.dual_byo_model.clone();
@@ -2216,7 +2218,9 @@ impl Player {
                     }
                     cx.notify();
                 });
-                cx.background_executor().timer(Duration::from_millis(120)).await;
+                if !local_engine {
+                    cx.background_executor().timer(Duration::from_millis(120)).await;
+                }
             }
         })
         .detach();

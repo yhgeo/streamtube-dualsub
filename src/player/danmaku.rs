@@ -43,6 +43,9 @@ pub struct ActiveDanmaku {
     pub author: String,
     pub text: String,
     pub paid: Option<String>,
+    /// translation was already available when it was emitted; late answers do
+    /// not flip a danmaku that is already rolling on screen
+    pub translated: bool,
     pub kind: ActiveKind,
 }
 
@@ -180,16 +183,48 @@ impl DanmakuState {
         covered < now_ms + REPLAY_AHEAD_MS
     }
 
+    /// (ready, total) for danmaku about to appear: live queue plus replay
+    /// items due in the next 30 seconds that already have a cached translation.
+    pub fn queue_stats(&self, now_ms: u64) -> (usize, usize) {
+        let mut ready = 0usize;
+        let mut total = 0usize;
+        for it in &self.live_queue {
+            total += 1;
+            if self.trans_cache.contains_key(&it.text) {
+                ready += 1;
+            }
+        }
+        let until = now_ms.saturating_add(30_000);
+        for it in &self.replay_queue {
+            if it.ts_ms >= now_ms.saturating_sub(500) && it.ts_ms <= until {
+                total += 1;
+                if self.trans_cache.contains_key(&it.text) {
+                    ready += 1;
+                }
+            }
+        }
+        (ready, total)
+    }
+
     /// Collect a batch of unique texts to translate: live items first, then
     /// the nearest replay items, then active danmaku whose translation is late.
+    #[cfg(test)]
     pub fn next_trans_batch(&mut self, s: &Settings) -> Vec<String> {
+        self.next_trans_batch_limited(s, BATCH_MAX)
+    }
+
+    /// Like `next_trans_batch` but at most `max` texts; the local ONNX engine
+    /// asks for one text at a time so every answer is applied immediately
+    /// instead of waiting for a whole batch of sequential inferences.
+    pub fn next_trans_batch_limited(&mut self, s: &Settings, max: usize) -> Vec<String> {
+        let max = max.max(1).min(BATCH_MAX);
         let mut out: Vec<String> = Vec::new();
         if !s.danmaku_enabled || !s.danmaku_translate || s.danmaku_mode == "orig" {
             return out;
         }
         {
             let consider = |text: &str, out: &mut Vec<String>| {
-                if out.len() >= BATCH_MAX || out.iter().any(|t| t == text) {
+                if out.len() >= max || out.iter().any(|t| t == text) {
                     return;
                 }
                 if !needs_translation(text, s)
@@ -203,22 +238,22 @@ impl DanmakuState {
             };
             for it in &self.live_queue {
                 consider(&it.text, &mut out);
-                if out.len() >= BATCH_MAX {
+                if out.len() >= max {
                     break;
                 }
             }
-            if out.len() < BATCH_MAX {
+            if out.len() < max {
                 for it in &self.replay_queue {
                     consider(&it.text, &mut out);
-                    if out.len() >= BATCH_MAX {
+                    if out.len() >= max {
                         break;
                     }
                 }
             }
-            if out.len() < BATCH_MAX {
+            if out.len() < max {
                 for it in &self.active {
                     consider(&it.text, &mut out);
-                    if out.len() >= BATCH_MAX {
+                    if out.len() >= max {
                         break;
                     }
                 }
@@ -270,7 +305,8 @@ impl DanmakuState {
         if self.trans_cache.contains_key(&item.text) || self.failed.contains(&item.text) {
             return false;
         }
-        item.enqueued.is_some_and(|t| (t.elapsed().as_millis() as u64) < LIVE_GATE_MS)
+        let gate = if s.danmaku_engine == "local" { 1200 } else { LIVE_GATE_MS };
+        item.enqueued.is_some_and(|t| (t.elapsed().as_millis() as u64) < gate)
     }
 
     fn blocked(text: &str, s: &Settings) -> bool {
@@ -327,10 +363,12 @@ impl DanmakuState {
                 None => return,
             };
             self.fixed_free[slot] = now_secs + PAID_HOLD_SECS;
+            let translated = self.trans_for(&item.text).is_some();
             self.active.push(ActiveDanmaku {
                 author: item.author,
                 text: item.text,
                 paid: item.paid,
+                translated,
                 kind: ActiveKind::Fixed { slot, start_t: now_secs, dur: PAID_HOLD_SECS, w_px },
             });
             self.density_count += 1;
@@ -346,10 +384,12 @@ impl DanmakuState {
         let speed = (view_w * 0.12 * (s.danmaku_speed.clamp(20, 300) as f32 / 100.0)).max(20.0) as f64;
         let dur = (view_w as f64 + w_px as f64) / speed;
         self.lane_free[lane] = now_secs + (w_px as f64 + LANE_GAP_PX as f64) / speed;
+        let translated = self.trans_for(&item.text).is_some();
         self.active.push(ActiveDanmaku {
             author: item.author,
             text: item.text,
             paid: item.paid,
+            translated,
             kind: ActiveKind::Scroll { lane, start_t: now_secs, dur, w_px },
         });
         self.density_count += 1;
@@ -439,7 +479,7 @@ impl DanmakuState {
                     (x, y, fade)
                 }
             };
-            let trans = if s.danmaku_mode == "orig" { None } else { self.trans_for(&a.text).map(str::to_string) };
+            let trans = if s.danmaku_mode == "orig" || !a.translated { None } else { self.trans_for(&a.text).map(str::to_string) };
             out.push(DanmakuDraw {
                 text: a.text.clone(),
                 trans,
@@ -616,6 +656,18 @@ mod tests {
         d.tick(1.1, 1280.0, 720.0, 24.0, &s);
         assert_eq!(d.active.len(), 1, "same message id must show again after a seek");
         assert_eq!(d.active[0].text, "one");
+    }
+
+    #[test]
+    fn queue_stats_counts_ready_upcoming_replay_items() {
+        let mut s = settings();
+        s.danmaku_translate = true;
+        let mut d = DanmakuState::default();
+        d.begin_source(true, Some("t".into()));
+        d.push_replay(vec![(5000, msg("a", "hello")), (15000, msg("b", "world")), (90000, msg("c", "far"))]);
+        d.apply_translations(vec![("hello".into(), "你好".into())]);
+        let (ready, total) = d.queue_stats(1000);
+        assert_eq!((ready, total), (1, 2), "only the next 30s window counts, far item excluded");
     }
 
     #[test]

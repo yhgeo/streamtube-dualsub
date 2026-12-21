@@ -1069,5 +1069,9 @@
   "Local models": "本地模型",
   "No local models found": "未找到本地模型",
   "Download English → Chinese model (110 MB)": "下载英译中模型（110 MB）",
-  "Download failed: {0}": "下载失败：{0}"
+  "Download failed: {0}": "下载失败：{0}",
+  "Engine used for danmaku only; subtitles keep their own engine": "仅用于弹幕的翻译引擎，字幕使用自己的引擎设置",
+  "Choose local models folder": "选择本地模型文件夹",
+  "Upcoming (30s)": "接下来 30 秒（已译 / 总数）",
+  "Folder with local translation models (empty = default; models are never bundled)": "本地翻译模型文件夹（留空使用默认；模型不随客户端分发）"
 }

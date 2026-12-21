@@ -1430,12 +1430,16 @@ impl PlayerView {
             .child(div().h(px(1.)).w_full().bg(hsla(0., 0., 1., 0.12)).my_1())
             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(white).child(translate("Danmaku")))
             .child(line(translate("Source").to_string(), dm_source, white))
-            .child(line(translate("Translation engine").to_string(), match s.dual_engine.as_str() { "byo" => format!("BYO · {}", s.dual_byo_model), "local" => "Local (Opus-MT ONNX)".to_string(), _ => "Google Translate (gtx batch)".to_string() }, white))
+            .child(line(translate("Translation engine").to_string(), match s.danmaku_engine.as_str() { "byo" => format!("BYO · {}", s.dual_byo_model), "local" => "Local (Opus-MT ONNX)".to_string(), _ => "Google Translate (gtx batch)".to_string() }, white))
             .child(line(translate("Translated").to_string(), format!("{}  (+{} echo)", dm_cached, dm_echo), white))
             .child(line(translate("Cached").to_string(), format!("{}", dm.trans_cache.len()), white))
             .child(line(translate("Pending").to_string(), format!("{}", dm.inflight.len()), white))
             .child(line(translate("Failed").to_string(), format!("{}", dm.failed.len()), if dm.failed.is_empty() { dim } else { warn }))
             .child(line(translate("Waiting").to_string(), format!("{} live / {} replay", dm.live_queue.len(), dm.replay_queue.len()), white))
+            .child(line(translate("Upcoming (30s)").to_string(), {
+                let (ready, total) = dm.queue_stats((pl.time.max(0.0) * 1000.0) as u64);
+                format!("{ready} / {total}")
+            }, white))
             .child(line(translate("On screen").to_string(), format!("{}", dm.active.len()), white));
         if let Some(e) = dm.error.as_deref().or(d.error.as_deref()) {
             card = card.child(div().text_color(warn).child(e.to_string()));

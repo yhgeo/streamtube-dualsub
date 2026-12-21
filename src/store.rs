@@ -198,6 +198,8 @@ pub struct Settings {
     // Danmaku (live chat + live chat replay, see player/danmaku.rs)
     pub danmaku_enabled: bool,
     pub danmaku_translate: bool,
+    /// translation engine for danmaku only: "gtx" | "auto" | "byo" | "local"
+    pub danmaku_engine: String,
     /// "trans" (translation only) | "both" (original + translation) | "orig"
     pub danmaku_mode: String,
     pub danmaku_font_size: u32,
@@ -414,6 +416,7 @@ impl Default for Settings {
             dual_byo_key: String::new(),
             danmaku_enabled: false,
             danmaku_translate: true,
+            danmaku_engine: "gtx".into(),
             danmaku_mode: "trans".into(),
             danmaku_font_size: 24,
             danmaku_opacity: 85,

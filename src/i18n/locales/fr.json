@@ -1069,5 +1069,9 @@
   "Local models": "Local models",
   "No local models found": "No local models found",
   "Download English → Chinese model (110 MB)": "Download English → Chinese model (110 MB)",
-  "Download failed: {0}": "Download failed: {0}"
+  "Download failed: {0}": "Download failed: {0}",
+  "Engine used for danmaku only; subtitles keep their own engine": "Engine used for danmaku only; subtitles keep their own engine",
+  "Choose local models folder": "Choose local models folder",
+  "Upcoming (30s)": "Upcoming (30s)",
+  "Folder with local translation models (empty = default; models are never bundled)": "Folder with local translation models (empty = default; models are never bundled)"
 }

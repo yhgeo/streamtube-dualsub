@@ -66,7 +66,7 @@ src/i18n/locales/*.json  15 个语言包各 +49 键
 
 ### GitHub Actions（Windows release 构建）
 
-仓库：<https://github.com/yhgeo/streamtube-dualsub>（公开，fork 自上游 + 双语字幕提交）。
+仓库：<https://github.com/yhgeo/streamtube-windows>（公开，fork 自上游 + 双语字幕提交）。
 上游自带的 `.github/workflows/windows.yml` 直接可用，本次追加了两个输入：
 
 | 触发 | 行为 |

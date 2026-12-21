@@ -84,7 +84,6 @@ impl SettingsPage {
             ("dual_byo_model", s.dual_byo_model.clone(), "deepseek-chat", |s, v| s.dual_byo_model = v),
             ("dual_byo_key", s.dual_byo_key.clone(), "API key", |s, v| s.dual_byo_key = v),
             ("dm_block", s.danmaku_blocked.clone(), "word1, word2", |s, v| s.danmaku_blocked = v),
-            ("models_dir", s.models_dir.clone(), "D:////Tools////StreamTube-models", |s, v| s.models_dir = v),
         ];
         let mut inputs = Vec::new();
         let mut subs = Vec::new();
@@ -102,7 +101,7 @@ impl SettingsPage {
                     if changed {
                         this.load_sb_stats(cx);
                     }
-                    if key.starts_with("dual_") || key == "dm_block" || key == "models_dir" {
+                    if key.starts_with("dual_") || key == "dm_block" {
                         after_change(key, window, cx);
                     }
                     if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -1126,6 +1125,18 @@ impl SettingsPage {
                 cx,
             ))
             .child(row(
+                "Translation engine",
+                "Engine used for danmaku only; subtitles keep their own engine",
+                self.choice(
+                    "dm-eng",
+                    &[("gtx".to_string(), "Google Translate"), ("local".to_string(), "Local models (offline)"), ("byo".to_string(), "Own API key (OpenAI-compatible)"), ("auto".to_string(), "Auto (YouTube, then Google Translate)")],
+                    s.danmaku_engine.clone(),
+                    |s, v| s.danmaku_engine = v,
+                    cx,
+                ),
+                cx,
+            ))
+            .child(row(
                 "Display",
                 "",
                 self.choice(
@@ -1641,7 +1652,44 @@ impl SettingsPage {
             ))
             .child(row("Use IPv4 only", "Force IPv4 for new requests. Turn this off if YouTube flags your IPv4 connection.", switch("ipv4", s.ipv4_only, |s, v| s.ipv4_only = v, cx), cx))
             .child(row("Proxy", "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897", text_field(&self.input("proxy"), 320., cx), cx))
-            .child(row("Local models folder", "Folder with local translation models and onnxruntime.dll (empty = default)", text_field(&self.input("models_dir"), 320., cx), cx))
+            .child(row(
+                "Local models folder",
+                "Folder with local translation models (empty = default; models are never bundled)",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .max_w(px(440.))
+                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(pal(cx).text2).child(crate::player::local_mt::models_dir(&s).display().to_string()))
+                    .child(pill("pick-models", Some("folder-open"), "Choose folder…", cx).on_click(|_, _, cx| {
+                        let rx = cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some(t("Choose local models folder").into()),
+                        });
+                        cx.spawn(async move |cx| {
+                            if let Ok(Ok(Some(paths))) = rx.await {
+                                if let Some(dir) = paths.into_iter().next() {
+                                    let d = dir.to_string_lossy().into_owned();
+                                    let _ = cx.update(|cx| {
+                                        store::update_settings(|s| s.models_dir = d.clone());
+                                        toast(cx, tf!("Saved to {0}", d));
+                                        crate::ui::app::refresh_all_pages(cx);
+                                        cx.refresh_windows();
+                                    });
+                                }
+                            }
+                        })
+                        .detach();
+                    }))
+                    .child(pill("reset-models", Some("x"), "Reset", cx).on_click(|_, _, cx| {
+                        store::update_settings(|s| s.models_dir.clear());
+                        crate::ui::app::refresh_all_pages(cx);
+                        cx.refresh_windows();
+                    })),
+                cx,
+            ))
             .child(row(
                 "Local models",
                 "",
