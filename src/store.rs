@@ -210,7 +210,8 @@ pub struct Settings {
     /// max new danmaku per second
     pub danmaku_density: u32,
     pub danmaku_show_username: bool,
-    pub danmaku_blocked: Vec<String>,
+    /// comma / newline separated words; matching danmaku are dropped
+    pub danmaku_blocked: String,
     pub controls_hide_ms: u64,
     pub show_storyboard: bool,
     // SponsorBlock account (private ID, used for voting)
@@ -419,7 +420,7 @@ impl Default for Settings {
             danmaku_max_onscreen: 30,
             danmaku_density: 12,
             danmaku_show_username: false,
-            danmaku_blocked: Vec::new(),
+            danmaku_blocked: String::new(),
             controls_hide_ms: 2500,
             show_storyboard: true,
             sb_user_id: String::new(),

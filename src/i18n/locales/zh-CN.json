@@ -1060,5 +1060,7 @@
   "Same language": "同语言（无需翻译）",
   "Machine translation": "机器翻译",
   "Replay": "回放",
-  "No chat": "无聊天"
+  "No chat": "无聊天",
+  "Blocked words": "屏蔽词",
+  "Drop danmaku containing these words, separated by commas": "过滤包含这些词的弹幕，多个词用逗号分隔"
 }

@@ -1060,5 +1060,7 @@
   "Same language": "Same language",
   "Machine translation": "Machine translation",
   "Replay": "Replay",
-  "No chat": "No chat"
+  "No chat": "No chat",
+  "Blocked words": "Blocked words",
+  "Drop danmaku containing these words, separated by commas": "Drop danmaku containing these words, separated by commas"
 }

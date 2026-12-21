@@ -123,12 +123,16 @@ impl DanmakuState {
     pub fn push_live(&mut self, msgs: Vec<ChatMessage>, now_ms: u64) {
         let mut changed = false;
         for m in msgs {
-            if m.text.trim().is_empty() || !self.remember(&m.id) {
+            let text = m.text.trim().to_string();
+            if text.is_empty() || !self.remember(&m.id) {
                 continue;
+            }
+            if let Some(hit) = crate::player::danmaku_dict::lookup(&text) {
+                self.trans_cache.entry(text.clone()).or_insert_with(|| hit.to_string());
             }
             self.live_queue.push_back(DanmakuItem {
                 author: m.author,
-                text: m.text.trim().to_string(),
+                text,
                 paid: m.paid,
                 ts_ms: now_ms,
                 enqueued: Some(Instant::now()),
@@ -144,12 +148,16 @@ impl DanmakuState {
     pub fn push_replay(&mut self, items: Vec<(u64, ChatMessage)>) {
         let mut changed = false;
         for (ts_ms, m) in items {
-            if m.text.trim().is_empty() || !self.remember(&m.id) {
+            let text = m.text.trim().to_string();
+            if text.is_empty() || !self.remember(&m.id) {
                 continue;
+            }
+            if let Some(hit) = crate::player::danmaku_dict::lookup(&text) {
+                self.trans_cache.entry(text.clone()).or_insert_with(|| hit.to_string());
             }
             self.replay_queue.push_back(DanmakuItem {
                 author: m.author,
-                text: m.text.trim().to_string(),
+                text,
                 paid: m.paid,
                 ts_ms,
                 enqueued: None,
@@ -267,10 +275,10 @@ impl DanmakuState {
 
     fn blocked(text: &str, s: &Settings) -> bool {
         let lower = text.to_lowercase();
-        s.danmaku_blocked.iter().any(|w| {
-            let w = w.trim().to_lowercase();
-            !w.is_empty() && lower.contains(&w)
-        })
+        s.danmaku_blocked
+            .split([',', '，', '\n', ';', '；'])
+            .map(|w| w.trim().to_lowercase())
+            .any(|w| !w.is_empty() && lower.contains(&w))
     }
 
     fn display_width(&self, item: &DanmakuItem, s: &Settings, font_px: f32) -> f32 {
@@ -362,6 +370,11 @@ impl DanmakuState {
                 self.fixed_free.clear();
                 self.live_queue.clear();
                 self.replay_queue.clear();
+                // Forget seen message ids: after a seek the replay server hands
+                // out the same messages again (arrow-key seeks land inside the
+                // prefetched window, or back on already watched chat) and they
+                // must be shown again instead of being deduplicated away.
+                self.seen.clear();
                 self.seek_gen = self.seek_gen.wrapping_add(1);
                 self.rev = self.rev.wrapping_add(1);
             }
@@ -586,6 +599,23 @@ mod tests {
         d.tick(20.6, 1280.0, 720.0, 24.0, &s);
         assert_eq!(d.active.len(), 1);
         assert_eq!(d.active[0].text, "three");
+    }
+
+    #[test]
+    fn seek_shows_already_seen_replay_messages_again() {
+        let s = settings();
+        let mut d = DanmakuState::default();
+        d.begin_source(true, Some("t".into()));
+        d.push_replay(vec![(1000, msg("a", "one"))]);
+        d.tick(1.0, 1280.0, 720.0, 24.0, &s);
+        assert_eq!(d.active.len(), 1);
+        // jump forward then back (arrow-key seeks); the server returns the same id
+        d.tick(6.0, 1280.0, 720.0, 24.0, &s);
+        d.tick(1.0, 1280.0, 720.0, 24.0, &s);
+        d.push_replay(vec![(1000, msg("a", "one"))]);
+        d.tick(1.1, 1280.0, 720.0, 24.0, &s);
+        assert_eq!(d.active.len(), 1, "same message id must show again after a seek");
+        assert_eq!(d.active[0].text, "one");
     }
 
     #[test]

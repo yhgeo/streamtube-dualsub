@@ -83,6 +83,7 @@ impl SettingsPage {
             ("dual_byo_base_url", s.dual_byo_base_url.clone(), "https://api.deepseek.com/v1", |s, v| s.dual_byo_base_url = v),
             ("dual_byo_model", s.dual_byo_model.clone(), "deepseek-chat", |s, v| s.dual_byo_model = v),
             ("dual_byo_key", s.dual_byo_key.clone(), "API key", |s, v| s.dual_byo_key = v),
+            ("dm_block", s.danmaku_blocked.clone(), "word1, word2", |s, v| s.danmaku_blocked = v),
         ];
         let mut inputs = Vec::new();
         let mut subs = Vec::new();
@@ -100,7 +101,7 @@ impl SettingsPage {
                     if changed {
                         this.load_sb_stats(cx);
                     }
-                    if key.starts_with("dual_") {
+                    if key.starts_with("dual_") || key == "dm_block" {
                         after_change(key, window, cx);
                     }
                     if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -1147,6 +1148,12 @@ impl SettingsPage {
             .child(row("Max on screen", "", self.choice("dm-max", DANMAKU_MAX, s.danmaku_max_onscreen, |s, v| s.danmaku_max_onscreen = v, cx), cx))
             .child(row("Max per second", "", self.choice("dm-den", DANMAKU_DENSITY, s.danmaku_density, |s, v| s.danmaku_density = v, cx), cx))
             .child(row("Show usernames", "", switch("dm-user", s.danmaku_show_username, |s, v| s.danmaku_show_username = v, cx), cx))
+            .child(row(
+                "Blocked words",
+                "Drop danmaku containing these words, separated by commas",
+                text_field(&self.input("dm_block"), 320., cx),
+                cx,
+            ))
     }
 
     /// Bilingual subtitles, ported from the Dual Subtitles extension: engine,

@@ -152,22 +152,64 @@ fn resolve_anonymous(video_id: &str) -> Result<StreamInfo> {
                     other => av1_probe = Some(other),
                 }
             }
+            // Race the two fast sources. visionOS (one HLS request) gets a
+            // short head start; if it has not answered by then, yt-dlp starts
+            // in parallel and the first usable answer wins. Previously yt-dlp
+            // only started after visionOS, TV, iOS and Android had all failed
+            // in sequence, so videos and live streams that need yt-dlp waited
+            // for the whole chain.
             let t = std::time::Instant::now();
-            let vision = visionos(video_id);
-            if crate::perf::on() {
-                match &vision {
-                    Ok(i) => eprintln!("[streams] visionos ok in {:?}: {} variants, hls={:?}", t.elapsed(), i.video.len(), i.hls_url.as_deref().map(|u| &u[..u.len().min(80)])),
-                    Err(e) => eprintln!("[streams] visionos failed in {:?}: {e}", t.elapsed()),
+            let (tx, rx) = std::sync::mpsc::channel::<(&'static str, Result<StreamInfo>)>();
+            let vid_v = video_id.to_string();
+            let tx_v = tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx_v.send(("visionos", visionos(&vid_v)));
+            });
+            let mut vision_err: Option<anyhow::Error> = None;
+            let mut ytdlp_err: Option<anyhow::Error> = None;
+            match rx.recv_timeout(std::time::Duration::from_millis(700)) {
+                Ok(("visionos", Ok(info))) => {
+                    if crate::perf::on() {
+                        eprintln!("[streams] visionos ok in {:?} (source {})", t.elapsed(), info.source);
+                    }
+                    return Ok(info);
+                }
+                Ok(("visionos", Err(e))) => {
+                    if crate::perf::on() {
+                        eprintln!("[streams] visionos failed in {:?}: {e}", t.elapsed());
+                    }
+                    vision_err = Some(e);
+                }
+                Ok(_) => {}
+                Err(_) => {}
+            }
+            let vid_y = video_id.to_string();
+            let tx_y = tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx_y.send(("yt-dlp", ytdlp_streams(&vid_y)));
+            });
+            drop(tx);
+            while vision_err.is_none() || ytdlp_err.is_none() {
+                match rx.recv() {
+                    Ok((name, Ok(info))) => {
+                        if crate::perf::on() {
+                            eprintln!("[streams] {name} ok in {:?} (source {})", t.elapsed(), info.source);
+                        }
+                        return Ok(info);
+                    }
+                    Ok(("visionos", Err(e))) => {
+                        if crate::perf::on() {
+                            eprintln!("[streams] visionos failed in {:?}: {e}", t.elapsed());
+                        }
+                        vision_err = Some(e);
+                    }
+                    Ok((_, Err(e))) => ytdlp_err = Some(e),
+                    Err(_) => break,
                 }
             }
-            let mut vision_err = match vision {
-                Ok(info) => return Ok(info),
-                Err(e) => e,
-            };
-            // yt-dlp is the slow fallback: start it now, in parallel with the
-            // remaining Innertube clients, instead of after all of them fail.
-            let yd_id = video_id.to_string();
-            let yd_thread = std::thread::spawn(move || ytdlp_streams(&yd_id));
+            let mut vision_err = vision_err.unwrap_or_else(|| anyhow!("visionOS failed"));
+            let ytdlp_err = ytdlp_err.unwrap_or_else(|| anyhow!("yt-dlp failed"));
+            // both fast sources failed: the remaining Innertube clients
             if signed_in {
                 match tv(video_id) {
                     Ok(info) => return Ok(info),
@@ -186,7 +228,7 @@ fn resolve_anonymous(video_id: &str) -> Result<StreamInfo> {
                 Err(e) => anyhow!("{vision_err}\n{e}"),
             };
             // the Android client often serves only the 360p muxed file: keep that
-            // as a last resort behind TV, yt-dlp and Android VR
+            // as a last resort behind TV and Android VR
             let (android_low, vision_err) = match android(video_id) {
                 Ok(info) if !info.video.is_empty() || info.hls_url.is_some() => return Ok(info),
                 Ok(info) => (Some(info), vision_err),
@@ -200,25 +242,11 @@ fn resolve_anonymous(video_id: &str) -> Result<StreamInfo> {
                     Err(e) => anyhow!("{vision_err}\n{e}"),
                 }
             };
-            let id = video_id.to_string();
-            let vr = std::thread::spawn(move || av1_probe.unwrap_or_else(|| android_vr(&id)));
-            let yd = yd_thread.join().unwrap_or_else(|_| Err(anyhow!("yt-dlp thread panicked")));
-            let vr = vr.join().unwrap_or_else(|_| Err(anyhow!("innertube thread panicked")));
-            match (yd, vr) {
-                (Ok(mut y), Ok(v)) => {
-                    if y.storyboard.is_none() {
-                        y.storyboard = v.storyboard;
-                    }
-                    if !v.captions.is_empty() {
-                        y.captions = v.captions;
-                    }
-                    Ok(y)
-                }
-                (Ok(y), Err(_)) => Ok(y),
-                // without yt-dlp, Innertube formats are the best we have
-                (Err(_), Ok(v)) if !v.video.is_empty() || v.hls_url.is_some() => Ok(v),
-                (Err(e1), Ok(_)) => Err(anyhow!("{vision_err}\nyt-dlp: {e1}")),
-                (Err(e1), Err(e2)) => Err(anyhow!("{vision_err}\nyt-dlp: {e1}\nInnertube: {e2}")),
+            let vr = av1_probe.unwrap_or_else(|| android_vr(video_id));
+            match vr {
+                Ok(v) if !v.video.is_empty() || v.hls_url.is_some() => Ok(v),
+                Ok(_) => Err(anyhow!("{vision_err}\nyt-dlp: {ytdlp_err}\nInnertube: no playable formats")),
+                Err(e) => Err(anyhow!("{vision_err}\nyt-dlp: {ytdlp_err}\nInnertube: {e}")),
             }
             .or_else(|e| android_low.ok_or(e))
         }
