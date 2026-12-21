@@ -1782,7 +1782,10 @@ impl WatchPage {
                         }),
                 );
             }
-            list = list.child(div().relative().w_full().h(px(total_h.max(ROW_H))).child(window));
+            // flex_none: without it the flex column shrinks this spacer to the
+            // 480px viewport, content_size becomes 480 and the list cannot
+            // scroll or follow the playhead at all.
+            list = list.child(div().relative().w_full().flex_none().h(px(total_h.max(ROW_H))).child(window));
         }
         Some(
             div()
