@@ -650,6 +650,70 @@ fn gtx_translate_attempt(text: &str, target: &str, retry: bool) -> Result<String
     Ok(out)
 }
 
+/// Parse a numbered batch reply ("1|你好\n2|世界") into `n` translations.
+/// Returns None when the numbering is broken so the caller can fall back to
+/// per-line requests.
+pub fn parse_numbered_batch(text: &str, n: usize) -> Option<Vec<String>> {
+    if n == 0 {
+        return Some(Vec::new());
+    }
+    let mut out = vec![String::new(); n];
+    let mut seen = vec![false; n];
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((head, rest)) = line.split_once('|') else { continue };
+        let Ok(idx) = head.trim().parse::<usize>() else { continue };
+        if idx == 0 || idx > n {
+            continue;
+        }
+        if seen[idx - 1] {
+            return None;
+        }
+        let rest = rest.trim();
+        if rest.is_empty() {
+            continue;
+        }
+        out[idx - 1] = rest.to_string();
+        seen[idx - 1] = true;
+    }
+    if seen.iter().all(|&b| b) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Translate several short lines in one keyless request using a "N|text"
+/// numbering protocol; falls back to one request per line when the endpoint
+/// mangles the numbering. Used by the danmaku pipeline (up to 10 lines/call).
+pub fn gtx_translate_batch(texts: &[String], target: &str) -> Result<Vec<String>, TranslateError> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    if texts.len() == 1 {
+        return Ok(vec![gtx_translate(&texts[0], target)?]);
+    }
+    let joined: String = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| format!("{}|{}", i + 1, t.replace(['\n', '\r'], " ")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if let Ok(out) = gtx_translate(&joined, target) {
+        if let Some(v) = parse_numbered_batch(&out, texts.len()) {
+            return Ok(v);
+        }
+    }
+    let mut out = Vec::with_capacity(texts.len());
+    for t in texts {
+        out.push(gtx_translate(t, target)?);
+    }
+    Ok(out)
+}
+
 fn llm_prompt(target: &str) -> String {
     format!(
         "You translate video subtitles. Translate the user's text into {}.\n\
@@ -1693,6 +1757,17 @@ mod tests {
         state.finish_job(&again, Ok("你好".into()), &s);
         assert_eq!(state.cooldown_ms, 0);
         assert_eq!(state.trans.get(&0).map(String::as_str), Some("你好"));
+    }
+
+    #[test]
+    fn numbered_batch_parses_and_rejects_broken_replies() {
+        assert_eq!(
+            parse_numbered_batch("1|你好\n2|世界\n3|再见", 3),
+            Some(vec!["你好".to_string(), "世界".to_string(), "再见".to_string()])
+        );
+        assert_eq!(parse_numbered_batch("1|你好\n世界", 2), None);
+        assert_eq!(parse_numbered_batch("1|你好\n1|重复\n2|世界", 2), None);
+        assert_eq!(parse_numbered_batch(" 1 | 你好 \n 2 | 世界 ", 2), Some(vec!["你好".to_string(), "世界".to_string()]));
     }
 
     #[test]

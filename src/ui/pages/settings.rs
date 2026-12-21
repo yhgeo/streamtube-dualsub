@@ -10,6 +10,7 @@ enum Section {
     General,
     Player,
     Subtitles,
+    Danmaku,
     Premium,
     Tweaks,
     SponsorBlock,
@@ -26,6 +27,7 @@ const SECTIONS: &[(Section, &str, &str)] = &[
     (Section::General, "General", "palette"),
     (Section::Player, "Player", "circle-play"),
     (Section::Subtitles, "Bilingual subtitles", "captions"),
+    (Section::Danmaku, "Danmaku", "captions"),
     (Section::Premium, "Premium features", "sparkles"),
     (Section::Tweaks, "Tweaks", "sliders-horizontal"),
     (Section::SponsorBlock, "SponsorBlock & DeArrow", "shield-check"),
@@ -268,6 +270,12 @@ fn caption_preview(s: &Settings, size: u32) -> AnyElement {
 
 const DUAL_ORIG_SIZES: &[(u32, &str)] = &[(10, "10"), (11, "11"), (12, "12"), (13, "13"), (14, "14"), (15, "15"), (16, "16"), (18, "18"), (20, "20"), (22, "22"), (24, "24"), (28, "28"), (32, "32"), (36, "36"), (40, "40")];
 const DUAL_TRANS_SIZES: &[(u32, &str)] = &[(10, "10"), (11, "11"), (12, "12"), (13, "13"), (14, "14"), (15, "15"), (16, "16"), (18, "18"), (20, "20"), (22, "22"), (24, "24"), (26, "26"), (28, "28"), (32, "32"), (36, "36"), (40, "40"), (44, "44")];
+const DANMAKU_SIZES: &[(u32, &str)] = &[(16, "16"), (18, "18"), (20, "20"), (22, "22"), (24, "24"), (26, "26"), (28, "28"), (32, "32"), (36, "36"), (40, "40"), (48, "48")];
+const DANMAKU_OPACITY: &[(u32, &str)] = &[(30, "30%"), (50, "50%"), (65, "65%"), (80, "80%"), (85, "85%"), (100, "100%")];
+const DANMAKU_SPEED: &[(u32, &str)] = &[(60, "60%"), (80, "80%"), (100, "100%"), (120, "120%"), (150, "150%")];
+const DANMAKU_AREA: &[(u32, &str)] = &[(25, "25%"), (35, "35%"), (50, "50%"), (65, "65%"), (80, "80%")];
+const DANMAKU_MAX: &[(u32, &str)] = &[(15, "15"), (20, "20"), (30, "30"), (40, "40"), (60, "60")];
+const DANMAKU_DENSITY: &[(u32, &str)] = &[(5, "5"), (8, "8"), (12, "12"), (20, "20"), (30, "30")];
 const DUAL_WEIGHTS: &[(u32, &str)] = &[(400, "Normal"), (500, "Medium"), (600, "Semibold"), (700, "Bold")];
 const DUAL_BOX_WIDTHS: &[(u32, &str)] = &[(60, "60%"), (70, "70%"), (80, "80%"), (88, "88%"), (92, "92%"), (96, "96%"), (100, "100%")];
 const DUAL_RADII: &[(u32, &str)] = &[(0, "0"), (4, "4"), (8, "8"), (12, "12"), (16, "16")];
@@ -1097,6 +1105,50 @@ impl SettingsPage {
 
     }
 
+    /// Danmaku (live chat + live chat replay, ported from DanMage): look,
+    /// density and the translation switch. The engine and target language are
+    /// the ones chosen under Bilingual subtitles.
+    fn danmaku(&self, cx: &mut Context<Self>) -> Div {
+        let s = store::settings_snapshot();
+        card(cx)
+            .child(row(
+                "Enable danmaku",
+                "Show YouTube live chat and live chat replay as scrolling comments over the video",
+                switch("dm-on", s.danmaku_enabled, |s, v| s.danmaku_enabled = v, cx),
+                cx,
+            ))
+            .child(row(
+                "Translate danmaku",
+                "Translate comments with the engine and target language chosen under Bilingual subtitles",
+                switch("dm-tr", s.danmaku_translate, |s, v| s.danmaku_translate = v, cx),
+                cx,
+            ))
+            .child(row(
+                "Display",
+                "",
+                self.choice(
+                    "dm-mode",
+                    &[("trans".to_string(), "Translation only"), ("both".to_string(), "Original + translation"), ("orig".to_string(), "Original only")],
+                    s.danmaku_mode.clone(),
+                    |s, v| s.danmaku_mode = v,
+                    cx,
+                ),
+                cx,
+            ))
+            .child(row("Font size", "", self.choice("dm-size", DANMAKU_SIZES, s.danmaku_font_size, |s, v| s.danmaku_font_size = v, cx), cx))
+            .child(row("Opacity", "", self.choice("dm-op", DANMAKU_OPACITY, s.danmaku_opacity, |s, v| s.danmaku_opacity = v, cx), cx))
+            .child(row("Speed", "", self.choice("dm-sp", DANMAKU_SPEED, s.danmaku_speed, |s, v| s.danmaku_speed = v, cx), cx))
+            .child(row(
+                "Area",
+                "Percent of the player height used by scrolling lanes",
+                self.choice("dm-ar", DANMAKU_AREA, s.danmaku_area, |s, v| s.danmaku_area = v, cx),
+                cx,
+            ))
+            .child(row("Max on screen", "", self.choice("dm-max", DANMAKU_MAX, s.danmaku_max_onscreen, |s, v| s.danmaku_max_onscreen = v, cx), cx))
+            .child(row("Max per second", "", self.choice("dm-den", DANMAKU_DENSITY, s.danmaku_density, |s, v| s.danmaku_density = v, cx), cx))
+            .child(row("Show usernames", "", switch("dm-user", s.danmaku_show_username, |s, v| s.danmaku_show_username = v, cx), cx))
+    }
+
     /// Bilingual subtitles, ported from the Dual Subtitles extension: engine,
     /// target language, and the per-line look (original / translation).
     fn subtitles(&self, cx: &mut Context<Self>) -> Div {
@@ -1812,6 +1864,7 @@ impl Render for SettingsPage {
             Section::General => this.general(cx),
             Section::Player => this.player(cx),
             Section::Subtitles => this.subtitles(cx),
+            Section::Danmaku => this.danmaku(cx),
             Section::Premium => this.premium(cx),
             Section::Tweaks => this.tweaks(cx),
             Section::SponsorBlock => this.sponsorblock(cx),
@@ -1850,6 +1903,7 @@ impl Render for SettingsPage {
             Section::General => self.general(cx),
             Section::Player => self.player(cx),
             Section::Subtitles => self.subtitles(cx),
+            Section::Danmaku => self.danmaku(cx),
             Section::Premium => self.premium(cx),
             Section::Tweaks => self.tweaks(cx),
             Section::SponsorBlock => self.sponsorblock(cx),

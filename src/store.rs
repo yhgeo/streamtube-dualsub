@@ -195,6 +195,22 @@ pub struct Settings {
     pub dual_byo_base_url: String,
     pub dual_byo_model: String,
     pub dual_byo_key: String,
+    // Danmaku (live chat + live chat replay, see player/danmaku.rs)
+    pub danmaku_enabled: bool,
+    pub danmaku_translate: bool,
+    /// "trans" (translation only) | "both" (original + translation) | "orig"
+    pub danmaku_mode: String,
+    pub danmaku_font_size: u32,
+    pub danmaku_opacity: u32,
+    /// percent of the default speed (100 = 0.18 screen widths per second)
+    pub danmaku_speed: u32,
+    /// percent of the player height used by scrolling lanes
+    pub danmaku_area: u32,
+    pub danmaku_max_onscreen: u32,
+    /// max new danmaku per second
+    pub danmaku_density: u32,
+    pub danmaku_show_username: bool,
+    pub danmaku_blocked: Vec<String>,
     pub controls_hide_ms: u64,
     pub show_storyboard: bool,
     // SponsorBlock account (private ID, used for voting)
@@ -393,6 +409,17 @@ impl Default for Settings {
             dual_byo_base_url: "https://api.deepseek.com/v1".into(),
             dual_byo_model: "deepseek-chat".into(),
             dual_byo_key: String::new(),
+            danmaku_enabled: false,
+            danmaku_translate: true,
+            danmaku_mode: "trans".into(),
+            danmaku_font_size: 24,
+            danmaku_opacity: 85,
+            danmaku_speed: 100,
+            danmaku_area: 50,
+            danmaku_max_onscreen: 30,
+            danmaku_density: 12,
+            danmaku_show_username: false,
+            danmaku_blocked: Vec::new(),
             controls_hide_ms: 2500,
             show_storyboard: true,
             sb_user_id: String::new(),

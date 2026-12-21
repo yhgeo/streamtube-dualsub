@@ -1032,5 +1032,20 @@
   "Bold": "粗體",
   "https://api.deepseek.com/v1": "https://api.deepseek.com/v1",
   "deepseek-chat": "deepseek-chat",
-  "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897": "用於瀏覽、播放、縮圖和翻譯的代理，例如 http://127.0.0.1:7897"
+  "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897": "用於瀏覽、播放、縮圖和翻譯的代理，例如 http://127.0.0.1:7897",
+  "Danmaku": "彈幕",
+  "Enable danmaku": "啟用彈幕",
+  "Show YouTube live chat and live chat replay as scrolling comments over the video": "將 YouTube 直播聊天與直播聊天重播顯示為影片上的滾動彈幕",
+  "Translate danmaku": "翻譯彈幕",
+  "Translate comments with the engine and target language chosen under Bilingual subtitles": "使用「雙語字幕」中選擇的引擎與目標語言翻譯彈幕",
+  "Display": "顯示",
+  "Translation only": "僅譯文",
+  "Original + translation": "原文 + 譯文",
+  "Original only": "僅原文",
+  "Opacity": "不透明度",
+  "Area": "區域",
+  "Percent of the player height used by scrolling lanes": "滾動彈幕佔播放器高度的百分比",
+  "Max on screen": "同屏上限",
+  "Max per second": "每秒上限",
+  "Show usernames": "顯示使用者名稱"
 }

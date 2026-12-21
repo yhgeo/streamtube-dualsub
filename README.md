@@ -17,6 +17,13 @@ YouTube 桌面客户端（Rust + GPUI + libmpv），基于上游
 - **代理**：客户端请求只走设置里的代理。设置 → **后端与网络** → **代理** 填
   `http://127.0.0.1:7897`（Clash）或其它可用代理，Google 翻译与 YouTube 请求才会走代理。
 
+## 弹幕（直播 + 回放）
+
+- 设置 → **Danmaku**：启用弹幕、翻译弹幕、显示模式（仅译文 / 原文+译文 / 仅原文）、字号、不透明度、速度、区域、同屏上限、每秒上限、显示用户名。
+- 直播复用现有聊天轮询（`live_chat/get_live_chat`）；回放走 `live_chat/get_live_chat_replay`，按 `videoOffsetTimeMsec` 与播放时钟同步，60 秒预取窗口，seek 自动重置。
+- 翻译复用「双语字幕」的引擎与目标语言：gtx 批量（10 行/编号协议，失败逐条回退）或自带 API Key；未译时直播门控 500ms 后放原文，回放提前翻译；LRU 内存缓存（`trans_cache`）+ 同文本去重。
+- 画面层：滚动弹幕（轨道分配 + 密度/同屏上限）与 Super Chat 顶部固定（6 秒）。
+
 ## 构建（GitHub Actions，Windows MSVC）
 
 仓库自带 `.github/workflows/windows.yml`：

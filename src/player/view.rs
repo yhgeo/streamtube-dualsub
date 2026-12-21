@@ -995,6 +995,11 @@ impl Render for PlayerView {
             root = root.child(layer);
         }
 
+        // danmaku overlay (live chat + replay)
+        if let Some(layer) = self.render_danmaku_overlay(time, cx) {
+            root = root.child(layer);
+        }
+
         // the watch page's menu drawer dims the page; the video is drawn over the
         // page, so it dims itself to match
         if !mini && !self.pip && ui.drawer_open {
@@ -1332,6 +1337,77 @@ impl PlayerView {
                 .child(stack)
                 .into_any_element(),
         )
+    }
+
+    /// Danmaku overlay: live chat and live chat replay, positioned in the
+    /// player's local coordinates (same layer stack as the subtitle overlay).
+    fn render_danmaku_overlay(&self, time: f64, cx: &App) -> Option<AnyElement> {
+        let settings = store::settings_snapshot();
+        if !settings.danmaku_enabled {
+            return None;
+        }
+        let pl = self.player.read(cx);
+        if pl.audio_only || (!pl.danmaku.source_ready && !pl.danmaku.loaded) {
+            return None;
+        }
+        let bounds = self.root_bounds.get();
+        let (rw, rh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if rw <= 0.0 || rh <= 0.0 {
+            return None;
+        }
+        let font = crate::player::danmaku::font_px(&settings, rw);
+        let draws = pl.danmaku.draw_list(time, rw, &settings, font);
+        if draws.is_empty() {
+            return None;
+        }
+        let rgba = |color: u32, pct: u32| {
+            let mut c: Hsla = rgb(color).into();
+            c.a = pct.min(100) as f32 / 100.0;
+            c
+        };
+        let k = (rw / 1600.0).clamp(0.7, 1.0);
+        let base_alpha = settings.danmaku_opacity.clamp(10, 100) as f32 / 100.0;
+        let sub_size = font * 0.78;
+        let mut layer = div().absolute().left(px(0.)).top(px(0.)).w_full().h_full().overflow_hidden();
+        for d in draws {
+            let alpha = (base_alpha * d.alpha).clamp(0.0, 1.0);
+            let pct = (alpha * 100.0) as u32;
+            let mode = settings.danmaku_mode.as_str();
+            let show_trans = mode != "orig" && d.trans.is_some();
+            let main_text = if show_trans { d.trans.clone().unwrap_or_default() } else { d.text.clone() };
+            let main_text = if settings.danmaku_show_username && !d.author.is_empty() {
+                format!("{}: {}", d.author, main_text)
+            } else {
+                main_text
+            };
+            let main_text = match (&d.paid, d.paid.is_some()) {
+                (Some(p), true) => format!("{} {}", p, main_text),
+                _ => main_text,
+            };
+            let mut block = div().flex().flex_col().items_start().px(px(4.)).rounded(px(4.));
+            if d.paid.is_some() {
+                block = block.bg(rgba(0xb45309, (alpha * 85.0) as u32));
+            }
+            block = block.child(
+                div()
+                    .text_size(px(font))
+                    .line_height(px(font * 1.25))
+                    .font_weight(if d.paid.is_some() { FontWeight::BOLD } else { FontWeight::MEDIUM })
+                    .text_color(rgba(0xffffff, pct))
+                    .child(main_text),
+            );
+            if mode == "both" && show_trans {
+                block = block.child(
+                    div()
+                        .text_size(px(sub_size))
+                        .line_height(px(sub_size * 1.2))
+                        .text_color(rgba(0xe5e7eb, (pct * 90 / 100).max(20)))
+                        .child(d.text.clone()),
+                );
+            }
+            layer = layer.child(div().absolute().left(px(d.x)).top(px(d.y * k)).child(block));
+        }
+        Some(layer.into_any_element())
     }
 
     /// Archived annotations over the video picture (letterboxing left out).

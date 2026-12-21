@@ -1032,5 +1032,20 @@
   "Bold": "Bold",
   "https://api.deepseek.com/v1": "https://api.deepseek.com/v1",
   "deepseek-chat": "deepseek-chat",
-  "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897": "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897"
+  "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897": "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897",
+  "Danmaku": "Danmaku",
+  "Enable danmaku": "Enable danmaku",
+  "Show YouTube live chat and live chat replay as scrolling comments over the video": "Show YouTube live chat and live chat replay as scrolling comments over the video",
+  "Translate danmaku": "Translate danmaku",
+  "Translate comments with the engine and target language chosen under Bilingual subtitles": "Translate comments with the engine and target language chosen under Bilingual subtitles",
+  "Display": "Display",
+  "Translation only": "Translation only",
+  "Original + translation": "Original + translation",
+  "Original only": "Original only",
+  "Opacity": "Opacity",
+  "Area": "Area",
+  "Percent of the player height used by scrolling lanes": "Percent of the player height used by scrolling lanes",
+  "Max on screen": "Max on screen",
+  "Max per second": "Max per second",
+  "Show usernames": "Show usernames"
 }

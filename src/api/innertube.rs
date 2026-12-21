@@ -2038,6 +2038,89 @@ fn chat_message(item: &Value) -> Option<ChatMessage> {
     })
 }
 
+/// Where a video's chat comes from: a running stream or a finished stream's
+/// replay. Read from the watch `next` payload, no account needed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatSource {
+    Live { top: String, all: String },
+    Replay { token: String },
+}
+
+/// Resolve the chat continuation for a video (live or replay).
+pub fn chat_source(video_id: &str) -> Result<Option<ChatSource>> {
+    let r = call("next", json!({ "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true }))?;
+    let Some(lc) = find(&r, "liveChatRenderer") else { return Ok(None) };
+    let is_replay = lc.get("isReplay").and_then(Value::as_bool).unwrap_or(false);
+    let first = lc.pointer("/continuations/0/reloadContinuationData/continuation").and_then(Value::as_str).map(str::to_string);
+    if is_replay {
+        return Ok(first.map(|token| ChatSource::Replay { token }));
+    }
+    // Prefer the sort-filter sub menu ("Top chat" / "Live chat"); fall back to
+    // the continuation flag (field 1 = 4 top, 1 all).
+    let mut top = None;
+    let mut all = None;
+    if let Some(items) = find(lc, "sortFilterSubMenuRenderer").and_then(|m| m.get("subMenuItems")).and_then(Value::as_array) {
+        for it in items {
+            let title = it
+                .get("title")
+                .and_then(Value::as_str)
+                .or_else(|| it.pointer("/title/simpleText").and_then(Value::as_str))
+                .unwrap_or("");
+            let Some(tok) = it.pointer("/continuation/reloadContinuationData/continuation").and_then(Value::as_str).map(str::to_string) else { continue };
+            let lower = title.to_ascii_lowercase();
+            if lower.contains("top") {
+                top = Some(tok);
+            } else if lower.contains("live") || lower.contains("all") || lower.contains("everything") {
+                all = Some(tok);
+            }
+        }
+    }
+    let Some(first) = first else { return Ok(None) };
+    let top = top.unwrap_or_else(|| first.clone());
+    let all = all.unwrap_or_else(|| first.replacen("ggEMCAQY", "ggEMCAEY", 1));
+    Ok(Some(ChatSource::Live { top, all }))
+}
+
+#[derive(Clone, Debug)]
+pub struct ReplayChatItem {
+    pub ts_ms: u64,
+    pub msg: ChatMessage,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReplayBatch {
+    pub items: Vec<ReplayChatItem>,
+    pub next: Option<String>,
+    pub timeout_ms: u64,
+}
+
+/// One poll of a live chat replay. `offset_ms` is the player position the
+/// server should start from; each item carries its `videoOffsetTimeMsec`.
+pub fn live_chat_replay(token: &str, offset_ms: u64) -> Result<ReplayBatch> {
+    let r = call(
+        "live_chat/get_live_chat_replay",
+        json!({ "continuation": token, "currentPlayerState": { "playerOffsetMs": offset_ms } }),
+    )?;
+    let c = r.pointer("/continuationContents/liveChatContinuation").ok_or_else(|| anyhow!("chat has ended"))?;
+    let mut batch = ReplayBatch { timeout_ms: 1500, ..Default::default() };
+    for a in c.get("actions").and_then(Value::as_array).into_iter().flatten() {
+        let Some(replay) = a.get("replayChatItemAction") else { continue };
+        let ts_ms = replay
+            .get("videoOffsetTimeMsec")
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+            .unwrap_or(0);
+        let inner = replay.get("actions").and_then(Value::as_array).and_then(|a| a.first());
+        if let Some(m) = inner.and_then(|a| a.pointer("/addChatItemAction/item")).and_then(chat_message) {
+            batch.items.push(ReplayChatItem { ts_ms, msg: m });
+        }
+    }
+    if let Some(next) = c.pointer("/continuations/0").and_then(Value::as_object).and_then(|o| o.values().next()) {
+        batch.next = next.get("continuation").and_then(Value::as_str).map(str::to_string);
+        batch.timeout_ms = next.get("timeoutMs").and_then(Value::as_u64).unwrap_or(1500);
+    }
+    Ok(batch)
+}
+
 /// One poll of a live chat. Reading needs no account.
 pub fn live_chat(token: &str) -> Result<ChatBatch> {
     let r = call("live_chat/get_live_chat", json!({ "continuation": token }))?;

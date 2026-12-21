@@ -1,4 +1,5 @@
 //! Player controller: owns the mpv instance, stream selection, SponsorBlock, queue and progress.
+use super::danmaku;
 use super::dualsub;
 use super::mpv::{Mpv, MpvEvent, PropValue};
 use crate::i18n::{t as translate, tf};
@@ -115,6 +116,10 @@ pub struct Player {
     pub dual: dualsub::DualState,
     /// epoch of the translation worker currently running (0 = none)
     dual_worker_epoch: u64,
+    /// danmaku (live chat + replay) state and source/translation worker epochs
+    pub danmaku: danmaku::DanmakuState,
+    danmaku_source_epoch: u64,
+    danmaku_worker_epoch: u64,
     pub queue: Vec<VideoItem>,
     pub queue_pos: Option<usize>,
     pub(crate) autoplay_next: Option<VideoItem>,
@@ -337,6 +342,9 @@ impl Player {
             caption: None,
             dual: dualsub::DualState::default(),
             dual_worker_epoch: 0,
+            danmaku: danmaku::DanmakuState::default(),
+            danmaku_source_epoch: 0,
+            danmaku_worker_epoch: 0,
             queue: Vec::new(),
             queue_pos: None,
             autoplay_next: None,
@@ -770,6 +778,16 @@ impl Player {
                             let show_orig = store::settings_snapshot().dual_show_original;
                             if self.dual.tick(t, show_orig) {
                                 cx.notify();
+                            }
+                        }
+                        // danmaku (live chat + replay) runs on the same clock
+                        if self.danmaku.source_ready || self.danmaku.loaded {
+                            let s = store::settings_snapshot();
+                            if s.danmaku_enabled {
+                                let font = danmaku::font_px(&s, 1280.0);
+                                if self.danmaku.tick(t, 1280.0, 720.0, font, &s) {
+                                    cx.notify();
+                                }
                             }
                         }
                         if t > 0. && self.error.is_none() && !self.loading && !self.buffering && !self.paused && !self.playback_ready {
@@ -1292,6 +1310,9 @@ impl Player {
         self.streams = None;
         self.dual.reset();
         self.dual_worker_epoch = 0;
+        self.danmaku.reset();
+        self.danmaku_source_epoch = 0;
+        self.danmaku_worker_epoch = 0;
         self.storyboard = None;
         self.chapters.clear();
         self.heatmap.clear();
@@ -1301,6 +1322,7 @@ impl Player {
         self.auto_crop = Default::default();
         self.channel_id = video.channel_id.clone();
         self.audio_track = None;
+        self.apply_danmaku(cx);
         if let Some(old) = self.frame.take() {
             cx.drop_image(old, None);
         }
@@ -1736,6 +1758,7 @@ impl Player {
                 self.apply_caption(cx);
             }
         }
+        self.apply_danmaku(cx);
         cx.notify();
     }
 
@@ -1949,6 +1972,245 @@ impl Player {
                     cx.notify();
                 }
             });
+        })
+        .detach();
+    }
+
+    /// Turns the danmaku pipeline on/off or starts it for a new video.
+    fn apply_danmaku(&mut self, cx: &mut Context<Self>) {
+        let s = store::settings_snapshot();
+        let want = s.danmaku_enabled && self.video.is_some();
+        if !want {
+            if self.danmaku_source_epoch != 0 || self.danmaku.loaded || !self.danmaku.is_empty() || self.danmaku.replay {
+                self.danmaku_source_epoch = 0;
+                self.danmaku_worker_epoch = 0;
+                self.danmaku.reset();
+                cx.notify();
+            }
+            return;
+        }
+        if self.danmaku_source_epoch != 0 && self.danmaku_source_epoch == self.danmaku.epoch {
+            return;
+        }
+        let Some(video) = self.video.clone() else { return };
+        let epoch = self.danmaku.begin_source(false, None);
+        self.danmaku_source_epoch = epoch;
+        self.danmaku_worker_epoch = 0;
+        cx.notify();
+        let vid = video.id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = blocking(move || crate::api::innertube::chat_source(&vid)).await;
+            let _ = this.update(cx, |p, cx| {
+                if p.danmaku.epoch != epoch {
+                    return;
+                }
+                match res {
+                    Ok(Some(crate::api::innertube::ChatSource::Live { all, .. })) => {
+                        p.danmaku.source_ready = true;
+                        p.start_live_danmaku(epoch, all, cx);
+                        p.ensure_danmaku_worker(cx);
+                    }
+                    Ok(Some(crate::api::innertube::ChatSource::Replay { token })) => {
+                        p.danmaku.source_ready = true;
+                        p.danmaku.replay = true;
+                        p.danmaku.replay_initial = Some(token.clone());
+                        p.danmaku.replay_token = Some(token);
+                        p.start_replay_danmaku(epoch, cx);
+                        p.ensure_danmaku_worker(cx);
+                    }
+                    Ok(None) => {
+                        p.danmaku.error = Some("No chat for this video".into());
+                        p.danmaku.rev = p.danmaku.rev.wrapping_add(1);
+                    }
+                    Err(e) => {
+                        p.danmaku.error = Some(e.to_string());
+                        p.danmaku.rev = p.danmaku.rev.wrapping_add(1);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Polls a running stream's live chat into the danmaku state.
+    fn start_live_danmaku(&mut self, epoch: u64, token: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut token = token;
+            loop {
+                let t = token.clone();
+                let res = blocking(move || crate::api::innertube::live_chat(&t)).await;
+                let mut wait = 5000u64;
+                let keep = this
+                    .update(cx, |p, cx| {
+                        if p.danmaku.epoch != epoch || !store::settings_snapshot().danmaku_enabled {
+                            return false;
+                        }
+                        match res {
+                            Ok(b) => {
+                                let now_ms = (p.time.max(0.0) * 1000.0) as u64;
+                                p.danmaku.error = None;
+                                p.danmaku.push_live(b.messages, now_ms);
+                                wait = b.timeout_ms.clamp(1000, 8000);
+                                match b.next {
+                                    Some(n) => {
+                                        token = n;
+                                        cx.notify();
+                                        true
+                                    }
+                                    None => {
+                                        p.danmaku.error = Some("Chat has ended".into());
+                                        cx.notify();
+                                        false
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                p.danmaku.error = Some("Could not load chat, retrying…".into());
+                                wait = 5000;
+                                cx.notify();
+                                true
+                            }
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Streams a finished stream's chat replay into the danmaku state, keeping
+    /// the queue prefetched [`danmaku::REPLAY_AHEAD_MS`] ahead of the playhead
+    /// and restarting from the initial token when the player seeks.
+    fn start_replay_danmaku(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        let initial = self.danmaku.replay_initial.clone();
+        let start_seek = self.danmaku.seek_gen;
+        let start_offset = (self.time.max(0.0) * 1000.0) as u64;
+        cx.spawn(async move |this, cx| {
+            let mut token = initial;
+            let mut offset_ms = start_offset;
+            let mut last_seek = start_seek;
+            loop {
+                let step = this.update(cx, |p, _| -> (bool, Option<(String, u64)>) {
+                    if p.danmaku.epoch != epoch || !store::settings_snapshot().danmaku_enabled {
+                        return (false, None);
+                    }
+                    let now_ms = (p.time.max(0.0) * 1000.0) as u64;
+                    if p.danmaku.seek_gen != last_seek {
+                        last_seek = p.danmaku.seek_gen;
+                        token = p.danmaku.replay_initial.clone();
+                        offset_ms = now_ms;
+                        p.danmaku.replay_exhausted = false;
+                    }
+                    if !p.danmaku.replay_needs_fetch(now_ms) {
+                        return (true, None);
+                    }
+                    match token.clone() {
+                        Some(t) => (true, Some((t, offset_ms.max(now_ms)))),
+                        None => (true, None),
+                    }
+                });
+                let Ok((alive, req)) = step else { break };
+                if !alive {
+                    break;
+                }
+                let Some((t, off)) = req else {
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                    continue;
+                };
+                let res = blocking(move || crate::api::innertube::live_chat_replay(&t, off)).await;
+                let _ = this.update(cx, |p, cx| {
+                    if p.danmaku.epoch != epoch {
+                        return;
+                    }
+                    match res {
+                        Ok(b) => {
+                            p.danmaku.error = None;
+                            let max_ts = b.items.iter().map(|i| i.ts_ms).max().unwrap_or(off);
+                            p.danmaku.push_replay(b.items.into_iter().map(|i| (i.ts_ms, i.msg)).collect());
+                            p.danmaku.replay_token = b.next.clone();
+                            token = b.next;
+                            offset_ms = off.max(max_ts);
+                            if token.is_none() {
+                                p.danmaku.replay_exhausted = true;
+                            }
+                            cx.notify();
+                        }
+                        Err(_) => {
+                            p.danmaku.error = Some("Could not load chat replay, retrying…".into());
+                            cx.notify();
+                        }
+                    }
+                });
+                cx.background_executor().timer(Duration::from_millis(180)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Translation worker for danmaku: batches up to [`danmaku::BATCH_MAX`]
+    /// unique texts per request (gtx numbered batch, or the BYO endpoint).
+    fn ensure_danmaku_worker(&mut self, cx: &mut Context<Self>) {
+        if !self.danmaku.source_ready {
+            return;
+        }
+        let epoch = self.danmaku.epoch;
+        if self.danmaku_worker_epoch == epoch {
+            return;
+        }
+        self.danmaku_worker_epoch = epoch;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let batch = this.update(cx, |p, _| -> Option<Vec<String>> {
+                    if p.danmaku.epoch != epoch || !store::settings_snapshot().danmaku_enabled {
+                        return None;
+                    }
+                    let s = store::settings_snapshot();
+                    Some(p.danmaku.next_trans_batch(&s))
+                });
+                let Ok(Some(texts)) = batch else { break };
+                if texts.is_empty() {
+                    cx.background_executor().timer(Duration::from_millis(80)).await;
+                    continue;
+                }
+                let s = store::settings_snapshot();
+                let engine = s.dual_engine.clone();
+                let target = s.dual_target_lang.clone();
+                let base_url = s.dual_byo_base_url.clone();
+                let model = s.dual_byo_model.clone();
+                let key = s.dual_byo_key.clone();
+                let t2 = texts.clone();
+                let results = blocking(move || -> Vec<(String, String)> {
+                    if engine == "byo" {
+                        t2.iter()
+                            .filter_map(|t| dualsub::llm_translate(t, &target, &base_url, &model, &key).ok().map(|r| (t.clone(), r)))
+                            .collect()
+                    } else {
+                        match dualsub::gtx_translate_batch(&t2, &target) {
+                            Ok(v) => t2.iter().cloned().zip(v).collect(),
+                            Err(_) => Vec::new(),
+                        }
+                    }
+                })
+                .await;
+                let _ = this.update(cx, |p, cx| {
+                    if p.danmaku.epoch != epoch {
+                        return;
+                    }
+                    let done: HashSet<String> = results.iter().map(|(o, _)| o.clone()).collect();
+                    let missing: Vec<String> = texts.iter().filter(|t| !done.contains(*t)).cloned().collect();
+                    p.danmaku.apply_translations(results);
+                    if !missing.is_empty() {
+                        p.danmaku.fail_translations(missing);
+                    }
+                    cx.notify();
+                });
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+            }
         })
         .detach();
     }
