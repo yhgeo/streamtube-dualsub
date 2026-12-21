@@ -50,6 +50,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#Root}\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\third_party\mpv\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
+; ONNX Runtime for the optional local translation models (models themselves live in a user folder)
+Source: "{#Root}\third_party\onnxruntime\onnxruntime.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; Khronos Vulkan loader, used only when Windows has no vulkan-1.dll (see src/player/mpv.rs)
 Source: "{#Root}\third_party\vulkan\vulkan-1.dll"; DestDir: "{app}\vulkan"; Flags: ignoreversion
 Source: "{#Root}\third_party\vulkan\LICENSE.txt"; DestDir: "{app}\vulkan"; Flags: ignoreversion

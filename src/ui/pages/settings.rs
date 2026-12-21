@@ -84,6 +84,7 @@ impl SettingsPage {
             ("dual_byo_model", s.dual_byo_model.clone(), "deepseek-chat", |s, v| s.dual_byo_model = v),
             ("dual_byo_key", s.dual_byo_key.clone(), "API key", |s, v| s.dual_byo_key = v),
             ("dm_block", s.danmaku_blocked.clone(), "word1, word2", |s, v| s.danmaku_blocked = v),
+            ("models_dir", s.models_dir.clone(), "D:////Tools////StreamTube-models", |s, v| s.models_dir = v),
         ];
         let mut inputs = Vec::new();
         let mut subs = Vec::new();
@@ -101,7 +102,7 @@ impl SettingsPage {
                     if changed {
                         this.load_sb_stats(cx);
                     }
-                    if key.starts_with("dual_") || key == "dm_block" {
+                    if key.starts_with("dual_") || key == "dm_block" || key == "models_dir" {
                         after_change(key, window, cx);
                     }
                     if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -1640,6 +1641,37 @@ impl SettingsPage {
             ))
             .child(row("Use IPv4 only", "Force IPv4 for new requests. Turn this off if YouTube flags your IPv4 connection.", switch("ipv4", s.ipv4_only, |s, v| s.ipv4_only = v, cx), cx))
             .child(row("Proxy", "Proxy for browsing, playback, thumbnails and translation, e.g. http://127.0.0.1:7897", text_field(&self.input("proxy"), 320., cx), cx))
+            .child(row("Local models folder", "Folder with local translation models and onnxruntime.dll (empty = default)", text_field(&self.input("models_dir"), 320., cx), cx))
+            .child(row(
+                "Local models",
+                "",
+                div().flex().items_center().gap_2().child(
+                    div().max_w(px(220.)).truncate().text_xs().text_color(pal(cx).text2).child({
+                        let ms = crate::player::local_mt::scan_models(&s);
+                        if ms.is_empty() {
+                            t("No local models found").to_string()
+                        } else {
+                            ms.iter().map(|m| m.id.clone()).collect::<Vec<_>>().join(", ")
+                        }
+                    }),
+                ).child(pill("dl-opus", Some("download"), "Download English → Chinese model (110 MB)", cx).on_click(|_, _, cx| {
+                    cx.spawn(async move |cx| {
+                        let out = blocking(|| {
+                            let s = store::settings_snapshot();
+                            crate::player::local_mt::download_model(&crate::player::local_mt::OPUS_EN_ZH, &s, |_, _| true)
+                                .map(|p| tf!("Saved to {0}", p.display().to_string()))
+                                .unwrap_or_else(|e| tf!("Download failed: {0}", e))
+                        })
+                        .await;
+                        let _ = cx.update(|cx| {
+                            toast(cx, out);
+                            crate::ui::app::refresh_all_pages(cx);
+                        });
+                    })
+                    .detach();
+                })),
+                cx,
+            ))
             .child(row("Update yt-dlp", "", pill("ytu", Some("refresh-cw"), "Update", cx).on_click(|_, _, cx| {
                 cx.spawn(async move |cx| {
                     let out = blocking(|| {

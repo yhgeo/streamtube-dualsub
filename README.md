@@ -27,6 +27,14 @@ YouTube 桌面客户端（Rust + GPUI + libmpv），基于上游
 - 弹幕词表：移植 DanMage 的 381 条高频词/梗/游戏术语，命中直取译文不发请求；设置 → Danmaku → Blocked words 可按关键词过滤（逗号分隔）。
 - 播放客户端「自动」：visionOS 单次 HLS 请求先跑，700ms 内没结果就并行启动 yt-dlp，先返回可播结果的胜出；两者都失败才走 TV/iOS/Android/Android VR 兜底链。
 
+## 本地翻译模型（离线）
+
+- 翻译引擎选 **Local models (offline)**（字幕与弹幕共用）：Opus-MT（Marian）int8 ONNX，ONNX Runtime 推理，断网可用。
+- 模型**不随客户端分发**：安装包只带 `onnxruntime.dll`（12 MB，动态加载）。设置 → 后端与网络 → **Local models folder** 自定义模型目录；留空优先级为 `STREAMTUBE_MODELS_DIR` 环境变量 > 便携模式 exe 同级 `models\` > `%LOCALAPPDATA%\StreamTube\models`。
+- 目录结构：`<models_dir>\opus-mt-en-zh\{encoder.onnx, decoder.onnx, tokenizer.json, config.json, manifest.json}`；文件夹名 `*-<src>-<tgt>` 自动识别语言对，其它语言对（如 ja→zh、ko→zh）放入兼容的 Opus-MT ONNX 目录即可。
+- 设置页「Local models」行显示已检测模型，点 **Download English → Chinese model (110 MB)** 可在线下载英译中模型（走应用代理）。
+- 实测（mttest 独立验证，ONNX Runtime 1.22.0，CPU 4 线程）：一句 8 词英文 → 中文约 0.24 秒；短弹幕通常 0.1–0.3 秒。
+
 ## 构建（GitHub Actions，Windows MSVC）
 
 仓库自带 `.github/workflows/windows.yml`：

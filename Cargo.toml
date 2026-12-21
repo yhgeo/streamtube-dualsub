@@ -32,6 +32,8 @@ sha1 = "0.11"
 # QuickJS, to solve the JavaScript challenges in YouTube stream URLs when no
 # Deno or Node.js is installed; see src/api/jsc.rs
 rquickjs = "0.14"
+# ONNX Runtime bindings for local Opus-MT translation models (onnxruntime.dll is loaded at runtime)
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # already in the tree through GPUI; used to hide the pointer with the player controls

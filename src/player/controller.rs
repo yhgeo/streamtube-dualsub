@@ -1,6 +1,7 @@
 //! Player controller: owns the mpv instance, stream selection, SponsorBlock, queue and progress.
 use super::danmaku;
 use super::dualsub;
+use super::local_mt;
 use super::mpv::{Mpv, MpvEvent, PropValue};
 use crate::i18n::{t as translate, tf};
 use crate::api::services::{self, Segment};
@@ -1853,7 +1854,7 @@ impl Player {
         let track_lang = track.lang.clone();
         let target = s.dual_target_lang.clone();
         let engine = s.dual_engine.clone();
-        let want_tlang = engine != "gtx" && engine != "byo" && !dualsub::is_same_lang(&track_lang, &target);
+        let want_tlang = engine != "gtx" && engine != "byo" && engine != "local" && !dualsub::is_same_lang(&track_lang, &target);
         // The overlay is laid out for a ~1100px player; the sentence cap is
         // derived from that and the original line's font size.
         let cap_width = 1100.0f32;
@@ -1932,6 +1933,7 @@ impl Player {
                                 let base = match job.kind {
                                     dualsub::JobKind::Gtx => dualsub::GTX_MIN_INTERVAL_MS,
                                     dualsub::JobKind::Llm => dualsub::BYO_MIN_INTERVAL_MS,
+                                    dualsub::JobKind::Local => 0,
                                 };
                                 base.max(p.dual.cooldown_ms)
                             })
@@ -2183,9 +2185,14 @@ impl Player {
                 let base_url = s.dual_byo_base_url.clone();
                 let model = s.dual_byo_model.clone();
                 let key = s.dual_byo_key.clone();
+                let local_settings = s.clone();
                 let t2 = texts.clone();
                 let results = blocking(move || -> Vec<(String, String)> {
-                    if engine == "byo" {
+                    if engine == "local" {
+                        t2.iter()
+                            .filter_map(|t| local_mt::translate(t, &target, &local_settings).ok().map(|r| (t.clone(), r)))
+                            .collect()
+                    } else if engine == "byo" {
                         t2.iter()
                             .filter_map(|t| dualsub::llm_translate(t, &target, &base_url, &model, &key).ok().map(|r| (t.clone(), r)))
                             .collect()

@@ -1062,5 +1062,12 @@
   "Replay": "Replay",
   "No chat": "No chat",
   "Blocked words": "Blocked words",
-  "Drop danmaku containing these words, separated by commas": "Drop danmaku containing these words, separated by commas"
+  "Drop danmaku containing these words, separated by commas": "Drop danmaku containing these words, separated by commas",
+  "Local models (offline)": "Local models (offline)",
+  "Local models folder": "Local models folder",
+  "Folder with local translation models and onnxruntime.dll (empty = default)": "Folder with local translation models and onnxruntime.dll (empty = default)",
+  "Local models": "Local models",
+  "No local models found": "No local models found",
+  "Download English → Chinese model (110 MB)": "Download English → Chinese model (110 MB)",
+  "Download failed: {0}": "Download failed: {0}"
 }

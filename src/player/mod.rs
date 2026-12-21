@@ -3,6 +3,7 @@ pub mod controller;
 pub mod danmaku;
 pub mod danmaku_dict;
 pub mod dualsub;
+pub mod local_mt;
 pub mod mpv;
 pub mod view;
 pub mod preview;

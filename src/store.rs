@@ -212,6 +212,8 @@ pub struct Settings {
     pub danmaku_show_username: bool,
     /// comma / newline separated words; matching danmaku are dropped
     pub danmaku_blocked: String,
+    /// folder holding local translation models (empty = default; see local_mt::models_dir)
+    pub models_dir: String,
     pub controls_hide_ms: u64,
     pub show_storyboard: bool,
     // SponsorBlock account (private ID, used for voting)
@@ -421,6 +423,7 @@ impl Default for Settings {
             danmaku_density: 12,
             danmaku_show_username: false,
             danmaku_blocked: String::new(),
+            models_dir: String::new(),
             controls_hide_ms: 2500,
             show_storyboard: true,
             sb_user_id: String::new(),

@@ -1357,6 +1357,7 @@ impl PlayerView {
             "byo" => format!("BYO · {}", s.dual_byo_model),
             "tlang" => translate("YouTube translated track").to_string(),
             "gtx" => "Google Translate (gtx)".to_string(),
+            "local" => "Local models (Opus-MT ONNX)".to_string(),
             _ => "Auto → YouTube track / Google Translate".to_string(),
         };
         let d = &pl.dual;
@@ -1429,7 +1430,7 @@ impl PlayerView {
             .child(div().h(px(1.)).w_full().bg(hsla(0., 0., 1., 0.12)).my_1())
             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(white).child(translate("Danmaku")))
             .child(line(translate("Source").to_string(), dm_source, white))
-            .child(line(translate("Translation engine").to_string(), if s.dual_engine == "byo" { format!("BYO · {}", s.dual_byo_model) } else { "Google Translate (gtx batch)".to_string() }, white))
+            .child(line(translate("Translation engine").to_string(), match s.dual_engine.as_str() { "byo" => format!("BYO · {}", s.dual_byo_model), "local" => "Local (Opus-MT ONNX)".to_string(), _ => "Google Translate (gtx batch)".to_string() }, white))
             .child(line(translate("Translated").to_string(), format!("{}  (+{} echo)", dm_cached, dm_echo), white))
             .child(line(translate("Cached").to_string(), format!("{}", dm.trans_cache.len()), white))
             .child(line(translate("Pending").to_string(), format!("{}", dm.inflight.len()), white))

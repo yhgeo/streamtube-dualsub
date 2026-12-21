@@ -34,6 +34,9 @@ env:
   # (e.g. Intel HD 4000) don't have; the app ships the Khronos loader, built
   # here from a pinned tag, and loads it only when Windows has none
   VULKAN_LOADER_TAG: v1.3.296
+  # ONNX Runtime for the optional local translation models (loaded at runtime)
+  ORT_URL: https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-win-x64-1.22.0.zip
+  ORT_SHA256: 174c616efc0271194488642a72f1a514e01487da4dfe84c49296d66e40ebe0da
 
 jobs:
   windows:
@@ -100,6 +103,14 @@ jobs:
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
           New-Item -ItemType Directory -Force dist | Out-Null
 
+          # ONNX Runtime DLL for local Opus-MT models (downloaded on demand, not bundled with models)
+          Invoke-WebRequest -Uri $env:ORT_URL -OutFile ort.zip
+          $hash = (Get-FileHash ort.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:ORT_SHA256) { throw "onnxruntime archive checksum mismatch: $hash" }
+          New-Item -ItemType Directory -Force third_party/onnxruntime | Out-Null
+          7z e -y ort.zip "onnxruntime-win-x64-1.22.0/lib/onnxruntime.dll" -othird_party/onnxruntime | Out-Null
+          Get-Item third_party/onnxruntime/onnxruntime.dll
+
           # installer
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
@@ -111,7 +122,7 @@ jobs:
           # zip: the app and libmpv, to run without installing
           $name = "StreamTube-$version-windows-x64"
           New-Item -ItemType Directory -Force "dist/$name" | Out-Null
-          Copy-Item target/release/streamtube.exe, third_party/mpv/libmpv-2.dll, README.md "dist/$name/"
+          Copy-Item target/release/streamtube.exe, third_party/mpv/libmpv-2.dll, third_party/onnxruntime/onnxruntime.dll, README.md "dist/$name/"
           New-Item -ItemType File -Path "dist/$name/streamtube.portable" | Out-Null
           New-Item -ItemType Directory -Force "dist/$name/vulkan" | Out-Null
           Copy-Item third_party/vulkan/vulkan-1.dll, third_party/vulkan/LICENSE.txt "dist/$name/vulkan/"

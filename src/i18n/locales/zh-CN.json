@@ -1062,5 +1062,12 @@
   "Replay": "回放",
   "No chat": "无聊天",
   "Blocked words": "屏蔽词",
-  "Drop danmaku containing these words, separated by commas": "过滤包含这些词的弹幕，多个词用逗号分隔"
+  "Drop danmaku containing these words, separated by commas": "过滤包含这些词的弹幕，多个词用逗号分隔",
+  "Local models (offline)": "本地模型（离线）",
+  "Local models folder": "本地模型文件夹",
+  "Folder with local translation models and onnxruntime.dll (empty = default)": "存放本地翻译模型与 onnxruntime.dll 的文件夹（留空使用默认）",
+  "Local models": "本地模型",
+  "No local models found": "未找到本地模型",
+  "Download English → Chinese model (110 MB)": "下载英译中模型（110 MB）",
+  "Download failed: {0}": "下载失败：{0}"
 }

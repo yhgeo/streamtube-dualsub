@@ -21,6 +21,7 @@
 //! (subtitle list panel); the controller (`player/controller.rs`) drives the
 //! clock and the background translation worker.
 
+use super::local_mt;
 use crate::api::http;
 use crate::store::Settings;
 use serde_json::{Value, json};
@@ -73,6 +74,7 @@ pub const DUAL_ENGINES: &[(&str, &str)] = &[
     ("tlang", "YouTube translated track"),
     ("gtx", "Google Translate"),
     ("byo", "Own API key (OpenAI-compatible)"),
+    ("local", "Local models (offline)"),
 ];
 
 /// One caption cue (or one translated cue from `tlang`).
@@ -120,6 +122,7 @@ pub enum Trans {
 pub enum JobKind {
     Gtx,
     Llm,
+    Local,
 }
 
 /// A translation request for the background worker.
@@ -785,6 +788,7 @@ pub fn run_job(job: &Job) -> Result<String, TranslateError> {
     match job.kind {
         JobKind::Gtx => gtx_translate(&job.text, &job.target),
         JobKind::Llm => llm_translate(&job.text, &job.target, &job.base_url, &job.model, &job.key),
+        JobKind::Local => local_mt::translate(&job.text, &job.target, &crate::store::settings_snapshot()).map_err(TranslateError::other),
     }
 }
 
@@ -1274,7 +1278,11 @@ impl DualState {
             unit: i,
             text: g.text.clone(),
             target: self.target_lang.clone(),
-            kind: if s.dual_engine == "byo" { JobKind::Llm } else { JobKind::Gtx },
+            kind: match s.dual_engine.as_str() {
+                "byo" => JobKind::Llm,
+                "local" => JobKind::Local,
+                _ => JobKind::Gtx,
+            },
             base_url: s.dual_byo_base_url.clone(),
             model: s.dual_byo_model.clone(),
             key: s.dual_byo_key.clone(),
