@@ -6,6 +6,7 @@ YouTube 桌面客户端（Rust + GPUI + libmpv），基于上游
 
 - 仓库：<https://github.com/yhgeo/streamtube-dualsub>
 - 双语字幕移植说明：[`docs/BILINGUAL_SUBTITLES.md`](docs/BILINGUAL_SUBTITLES.md)
+- 弹幕翻译 + 实时语音识别方案稿：[`docs/DANMAKU_ASR_PLAN.md`](docs/DANMAKU_ASR_PLAN.md)
 
 ## 双语字幕
 
