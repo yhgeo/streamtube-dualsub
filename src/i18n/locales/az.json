@@ -1047,5 +1047,18 @@
   "Percent of the player height used by scrolling lanes": "Percent of the player height used by scrolling lanes",
   "Max on screen": "Max on screen",
   "Max per second": "Max per second",
-  "Show usernames": "Show usernames"
+  "Show usernames": "Show usernames",
+  "Translation status": "Translation status",
+  "Track": "Track",
+  "Translated": "Translated",
+  "Cached": "Cached",
+  "Pending": "Pending",
+  "Failed": "Failed",
+  "Waiting": "Waiting",
+  "On screen": "On screen",
+  "Source": "Source",
+  "Same language": "Same language",
+  "Machine translation": "Machine translation",
+  "Replay": "Replay",
+  "No chat": "No chat"
 }

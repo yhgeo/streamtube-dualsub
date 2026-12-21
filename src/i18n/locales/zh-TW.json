@@ -1047,5 +1047,18 @@
   "Percent of the player height used by scrolling lanes": "滾動彈幕佔播放器高度的百分比",
   "Max on screen": "同屏上限",
   "Max per second": "每秒上限",
-  "Show usernames": "顯示使用者名稱"
+  "Show usernames": "顯示使用者名稱",
+  "Translation status": "翻譯狀態",
+  "Track": "字幕模式",
+  "Translated": "已翻譯",
+  "Cached": "快取",
+  "Pending": "進行中",
+  "Failed": "失敗",
+  "Waiting": "等待佇列",
+  "On screen": "畫面上數量",
+  "Source": "來源",
+  "Same language": "同語言（無需翻譯）",
+  "Machine translation": "機器翻譯",
+  "Replay": "回放",
+  "No chat": "無聊天"
 }

@@ -366,6 +366,8 @@ pub struct PlayerView {
     show_until: Instant,
     hovering: bool,
     menu: Option<Menu>,
+    /// translation status panel (subtitles + danmaku counters), toggled from the controls
+    stats_open: bool,
     /// the whole player, measured each frame (captions sit above the controls)
     root_bounds: Rc<Cell<Bounds<Pixels>>>,
     menu_closed_at: std::time::Instant,
@@ -416,6 +418,7 @@ impl PlayerView {
             show_until: Instant::now() + Duration::from_secs(3),
             hovering: false,
             menu: None,
+            stats_open: false,
             root_bounds: Rc::new(Cell::new(Bounds::default())),
             menu_closed_at: std::time::Instant::now() - std::time::Duration::from_secs(5),
             seek_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -1000,6 +1003,11 @@ impl Render for PlayerView {
             root = root.child(layer);
         }
 
+        // translation status panel (subtitles + danmaku)
+        if self.stats_open && !mini && !self.pip {
+            root = root.child(self.render_translation_stats(cx));
+        }
+
         // the watch page's menu drawer dims the page; the video is drawn over the
         // page, so it dims itself to match
         if !mini && !self.pip && ui.drawer_open {
@@ -1339,6 +1347,102 @@ impl PlayerView {
         )
     }
 
+    /// Small status card toggled by the info button in the controls: which
+    /// engines are translating, how many sentences/comments were translated,
+    /// what is cached, pending or failed, and where danmaku come from.
+    fn render_translation_stats(&self, cx: &App) -> AnyElement {
+        let s = store::settings_snapshot();
+        let pl = self.player.read(cx);
+        let engine = match s.dual_engine.as_str() {
+            "byo" => format!("BYO · {}", s.dual_byo_model),
+            "tlang" => translate("YouTube translated track").to_string(),
+            "gtx" => "Google Translate (gtx)".to_string(),
+            _ => "Auto → YouTube track / Google Translate".to_string(),
+        };
+        let d = &pl.dual;
+        let dual_translated = d.trans.values().filter(|v| !v.is_empty()).count();
+        let dual_echo = d.trans.values().filter(|v| v.is_empty()).count();
+        let dual_mode = if d.same_lang {
+            translate("Same language").to_string()
+        } else if d.aligned.is_some() {
+            translate("YouTube translated track").to_string()
+        } else if d.machine {
+            translate("Machine translation").to_string()
+        } else if d.loading {
+            translate("Loading subtitles…").to_string()
+        } else {
+            translate("Off").to_string()
+        };
+        let dm = &pl.danmaku;
+        let dm_cached = dm.trans_cache.values().filter(|v| !v.is_empty()).count();
+        let dm_echo = dm.trans_cache.len().saturating_sub(dm_cached);
+        let dm_source = if !s.danmaku_enabled {
+            translate("Off").to_string()
+        } else if dm.replay {
+            translate("Replay").to_string()
+        } else if dm.source_ready {
+            translate("Live").to_string()
+        } else if dm.error.is_some() {
+            translate("No chat").to_string()
+        } else {
+            translate("Loading…").to_string()
+        };
+        let line = |label: String, value: String, color: Hsla| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .w_full()
+                .child(div().flex_none().text_color(hsla(0., 0., 1., 0.62)).child(label))
+                .child(div().min_w_0().truncate().text_right().text_color(color).child(value))
+        };
+        let white = hsla(0., 0., 1., 0.92);
+        let dim = hsla(0., 0., 1., 0.62);
+        let accent = hsla(0.55, 0.8, 0.65, 1.0);
+        let warn = hsla(0.08, 0.9, 0.65, 1.0);
+        let mut card = div()
+            .absolute()
+            .top(px(56.))
+            .right(px(16.))
+            .w(px(360.))
+            .max_h(px(420.))
+            .overflow_hidden()
+            .rounded_lg()
+            .bg(hsla(0., 0., 0.05, 0.93))
+            .border_1()
+            .border_color(hsla(0., 0., 1., 0.14))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_size(px(11.))
+            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(white).child(translate("Translation status")).child(div().text_size(px(10.)).text_color(dim).child(format!("{} → {}", translate("Translation engine"), s.dual_target_lang))))
+            .child(div().h(px(1.)).w_full().bg(hsla(0., 0., 1., 0.12)).my_1())
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(white).child(translate("Subtitles")))
+            .child(line(translate("Translation engine").to_string(), engine, white))
+            .child(line(translate("Track").to_string(), dual_mode, white))
+            .child(line(translate("Translated").to_string(), format!("{} / {}  (+{} echo)", dual_translated, d.groups.len(), dual_echo), white))
+            .child(line(translate("Cached").to_string(), format!("{}", d.trans.len()), white))
+            .child(line(translate("Pending").to_string(), format!("{}", d.inflight.len()), white))
+            .child(line(translate("Failed").to_string(), format!("{}", d.failed.len()), if d.failed.is_empty() { dim } else { warn }))
+            .child(div().h(px(1.)).w_full().bg(hsla(0., 0., 1., 0.12)).my_1())
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(white).child(translate("Danmaku")))
+            .child(line(translate("Source").to_string(), dm_source, white))
+            .child(line(translate("Translation engine").to_string(), if s.dual_engine == "byo" { format!("BYO · {}", s.dual_byo_model) } else { "Google Translate (gtx batch)".to_string() }, white))
+            .child(line(translate("Translated").to_string(), format!("{}  (+{} echo)", dm_cached, dm_echo), white))
+            .child(line(translate("Cached").to_string(), format!("{}", dm.trans_cache.len()), white))
+            .child(line(translate("Pending").to_string(), format!("{}", dm.inflight.len()), white))
+            .child(line(translate("Failed").to_string(), format!("{}", dm.failed.len()), if dm.failed.is_empty() { dim } else { warn }))
+            .child(line(translate("Waiting").to_string(), format!("{} live / {} replay", dm.live_queue.len(), dm.replay_queue.len()), white))
+            .child(line(translate("On screen").to_string(), format!("{}", dm.active.len()), white));
+        if let Some(e) = dm.error.as_deref().or(d.error.as_deref()) {
+            card = card.child(div().text_color(warn).child(e.to_string()));
+        }
+        let _ = accent;
+        card.into_any_element()
+    }
+
     /// Danmaku overlay: live chat and live chat replay, positioned in the
     /// player's local coordinates (same layer stack as the subtitle overlay).
     fn render_danmaku_overlay(&self, time: f64, cx: &App) -> Option<AnyElement> {
@@ -1384,13 +1488,14 @@ impl PlayerView {
                 (Some(p), true) => format!("{} {}", p, main_text),
                 _ => main_text,
             };
-            let mut block = div().flex().flex_col().items_start().px(px(4.)).rounded(px(4.));
+            let mut block = div().flex().flex_col().items_start().px(px(4.)).rounded(px(4.)).whitespace_nowrap().flex_none();
             if d.paid.is_some() {
                 block = block.bg(rgba(0xb45309, (alpha * 85.0) as u32));
             }
             block = block.child(
                 div()
                     .text_size(px(font))
+                    .whitespace_nowrap()
                     .line_height(px(font * 1.25))
                     .font_weight(if d.paid.is_some() { FontWeight::BOLD } else { FontWeight::MEDIUM })
                     .text_color(rgba(0xffffff, pct))
@@ -1400,12 +1505,13 @@ impl PlayerView {
                 block = block.child(
                     div()
                         .text_size(px(sub_size))
+                        .whitespace_nowrap()
                         .line_height(px(sub_size * 1.2))
                         .text_color(rgba(0xe5e7eb, (pct * 90 / 100).max(20)))
                         .child(d.text.clone()),
                 );
             }
-            layer = layer.child(div().absolute().left(px(d.x)).top(px(d.y * k)).child(block));
+            layer = layer.child(div().absolute().left(px(d.x)).top(px(d.y * k)).whitespace_nowrap().flex_none().child(block));
         }
         Some(layer.into_any_element())
     }
@@ -2674,6 +2780,10 @@ impl PlayerView {
                     })),
                 )
             })
+            .child(ctl_btn("c-trans-stats", "info").tooltip(|window, cx| component::tooltip::Tooltip::new(translate("Translation status")).build(window, cx)).on_click(cx.listener(|this, _, _, cx| {
+                this.stats_open = !this.stats_open;
+                cx.notify();
+            })))
             .child(ctl_btn("c-settings", "settings").when(self.menu.is_none(), |b| b.tooltip(|window, cx| component::tooltip::Tooltip::new(translate("Settings")).build(window, cx))).on_click(cx.listener(|this, _, _, cx| {
                 // a mouse-down here already closed an open menu (outside click); don't reopen it
                 let just_closed = this.menu_closed_at.elapsed() < std::time::Duration::from_millis(400);

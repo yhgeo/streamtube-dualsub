@@ -164,6 +164,10 @@ fn resolve_anonymous(video_id: &str) -> Result<StreamInfo> {
                 Ok(info) => return Ok(info),
                 Err(e) => e,
             };
+            // yt-dlp is the slow fallback: start it now, in parallel with the
+            // remaining Innertube clients, instead of after all of them fail.
+            let yd_id = video_id.to_string();
+            let yd_thread = std::thread::spawn(move || ytdlp_streams(&yd_id));
             if signed_in {
                 match tv(video_id) {
                     Ok(info) => return Ok(info),
@@ -198,7 +202,7 @@ fn resolve_anonymous(video_id: &str) -> Result<StreamInfo> {
             };
             let id = video_id.to_string();
             let vr = std::thread::spawn(move || av1_probe.unwrap_or_else(|| android_vr(&id)));
-            let yd = ytdlp_streams(video_id);
+            let yd = yd_thread.join().unwrap_or_else(|_| Err(anyhow!("yt-dlp thread panicked")));
             let vr = vr.join().unwrap_or_else(|_| Err(anyhow!("innertube thread panicked")));
             match (yd, vr) {
                 (Ok(mut y), Ok(v)) => {

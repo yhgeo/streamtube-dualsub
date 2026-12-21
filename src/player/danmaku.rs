@@ -335,7 +335,7 @@ impl DanmakuState {
             self.lane_free.resize(lanes, 0.0);
         }
         let Some(lane) = (0..lanes).find(|&l| self.lane_free[l] <= now_secs) else { return };
-        let speed = (view_w * 0.18 * (s.danmaku_speed.clamp(20, 300) as f32 / 100.0)).max(20.0) as f64;
+        let speed = (view_w * 0.12 * (s.danmaku_speed.clamp(20, 300) as f32 / 100.0)).max(20.0) as f64;
         let dur = (view_w as f64 + w_px as f64) / speed;
         self.lane_free[lane] = now_secs + (w_px as f64 + LANE_GAP_PX as f64) / speed;
         self.active.push(ActiveDanmaku {

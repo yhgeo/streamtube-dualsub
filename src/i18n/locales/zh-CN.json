@@ -1047,5 +1047,18 @@
   "Percent of the player height used by scrolling lanes": "滚动弹幕占用播放器高度的百分比",
   "Max on screen": "同屏上限",
   "Max per second": "每秒上限",
-  "Show usernames": "显示用户名"
+  "Show usernames": "显示用户名",
+  "Translation status": "翻译状态",
+  "Track": "字幕模式",
+  "Translated": "已翻译",
+  "Cached": "缓存",
+  "Pending": "进行中",
+  "Failed": "失败",
+  "Waiting": "等待队列",
+  "On screen": "屏上数量",
+  "Source": "来源",
+  "Same language": "同语言（无需翻译）",
+  "Machine translation": "机器翻译",
+  "Replay": "回放",
+  "No chat": "无聊天"
 }
